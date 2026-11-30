@@ -239,27 +239,25 @@ export function derivePendingUserInputs(
   return [...inputs].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
 }
 
-export type LatestTodoList = Extract<OrchestrationV2PlanArtifact, { readonly kind: "todo_list" }>;
+export type TaskListPlan = Extract<OrchestrationV2PlanArtifact, { readonly kind: "todo_list" }>;
 
-/** Mirrors the server's pick, which keeps this list's steps even when history is paged. */
-export function findLatestTodoList(projection: ThreadStructure | null): LatestTodoList | null {
+// Snapshots do not load plans in run order, so the run ordinal decides which list is newest.
+export function findLatestTaskList(projection: ThreadStructure | null): TaskListPlan | null {
   if (projection === null) return null;
-  const runOrdinals = new Map(projection.runs.map((run) => [run.id, run.ordinal]));
-  let latest: LatestTodoList | null = null;
-  let latestOrdinal = -1;
+  const runOrdinals = new Map<RunId | null, number>(
+    projection.runs.map((run) => [run.id, run.ordinal]),
+  );
+  let latest: TaskListPlan | null = null;
   for (const plan of projection.plans) {
-    const ordinal = plan.runId === null ? undefined : runOrdinals.get(plan.runId);
+    if (plan.kind !== "todo_list" || plan.status === "superseded") continue;
     if (
-      plan.kind === "todo_list" &&
-      plan.status !== "superseded" &&
-      ordinal !== undefined &&
-      ordinal >= latestOrdinal
+      latest === null ||
+      (runOrdinals.get(plan.runId) ?? -1) >= (runOrdinals.get(latest.runId) ?? -1)
     ) {
       latest = plan;
-      latestOrdinal = ordinal;
     }
   }
-  return latest !== null && latest.steps.length > 0 ? latest : null;
+  return latest === null || latest.steps.length === 0 ? null : latest;
 }
 
 const STANDALONE_V2_ITEM_TYPES = new Set<OrchestrationV2ProjectedTurnItem["item"]["type"]>([
@@ -269,6 +267,7 @@ const STANDALONE_V2_ITEM_TYPES = new Set<OrchestrationV2ProjectedTurnItem["item"
   "run_interrupt_result",
   "secret_request",
   "feedback_request",
+  "handoff_request",
   "link_request",
   "subagent",
 ]);
@@ -279,6 +278,7 @@ const PERSISTENT_RESOURCE_V2_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"
   // Still answerable after a steer supersedes the attempt that asked.
   "secret_request",
   "feedback_request",
+  "handoff_request",
   "link_request",
 ]);
 
@@ -308,7 +308,7 @@ function projectedWorkEntryStatus(
       return "failed";
     case "cancelled":
     case "interrupted":
-      return "stopped";
+      return item.toolNonExecutionKind === "declined" ? "declined" : "stopped";
   }
 }
 

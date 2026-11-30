@@ -30,7 +30,7 @@ import {
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
   deriveRevertTurnCountByUserMessageId,
   derivePhase,
-  findLatestTodoList,
+  findLatestTaskList,
   findRevertCheckpoint,
   isLatestRunSettled,
   selectHandoffImageResources,
@@ -655,66 +655,6 @@ describe("V2 session presentation", () => {
     ).toEqual([workspacePreparationItem.id]);
   });
 
-  it("finds the thread's latest live todo list, following edits", () => {
-    const base = makeThreadProjectionFixture();
-    const runs = [1, 2].map((ordinal) => ({
-      id: RunId.make(`run-${ordinal}`),
-      threadId: base.thread.id,
-      ordinal,
-      providerInstanceId: base.thread.providerInstanceId,
-      modelSelection: base.thread.modelSelection,
-      providerThreadId: null,
-      userMessageId: MessageId.make(`message-${ordinal}`),
-      rootNodeId: null,
-      activeAttemptId: null,
-      status: "completed" as const,
-      requestedAt: base.updatedAt,
-      startedAt: base.updatedAt,
-      completedAt: base.updatedAt,
-      checkpointId: null,
-      contextHandoffId: null,
-    }));
-    const todo = (
-      id: string,
-      runOrdinal: number,
-      status: "active" | "superseded",
-      steps: ReadonlyArray<{ id: string; text: string; status: "pending" | "completed" }>,
-    ) => ({
-      id: PlanId.make(id),
-      threadId: base.thread.id,
-      runId: RunId.make(`run-${runOrdinal}`),
-      nodeId: NodeId.make(`node-${id}`),
-      kind: "todo_list" as const,
-      status,
-      steps,
-    });
-    const projection = (plans: ReadonlyArray<ReturnType<typeof todo>>) => ({
-      ...base,
-      runs,
-      plans,
-    });
-
-    const older = todo("plan-old", 1, "active", [{ id: "a", text: "Old", status: "pending" }]);
-    const latest = todo("plan-new", 2, "active", [
-      { id: "t1", text: "T1", status: "completed" },
-      { id: "t2", text: "T2", status: "pending" },
-    ]);
-    expect(findLatestTodoList(projection([latest, older]))?.id).toBe(latest.id);
-
-    const edited = {
-      ...latest,
-      steps: [...latest.steps, { id: "t3", text: "T3", status: "pending" as const }],
-    };
-    expect(findLatestTodoList(projection([older, edited]))?.steps.map((step) => step.text)).toEqual(
-      ["T1", "T2", "T3"],
-    );
-
-    expect(findLatestTodoList(projection([older, { ...latest, status: "superseded" }]))?.id).toBe(
-      older.id,
-    );
-    expect(findLatestTodoList(projection([]))).toBeNull();
-  });
-
   it.each(["pending", "running", "completed"] as const)(
     "shows a %s todo update in the timeline where the agent wrote it",
     (stepStatus) => {
@@ -779,6 +719,48 @@ describe("V2 session presentation", () => {
       ]);
     },
   );
+
+  it("finds the newest task list by run order, not snapshot order", () => {
+    const projection = makeThreadProjectionFixture();
+    const run = (ordinal: number) => ({
+      id: RunId.make(`run-${ordinal}`),
+      threadId: projection.thread.id,
+      ordinal,
+      providerInstanceId: projection.thread.providerInstanceId,
+      modelSelection: projection.thread.modelSelection,
+      providerThreadId: null,
+      userMessageId: MessageId.make(`message-${ordinal}`),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "completed" as const,
+      requestedAt: projection.updatedAt,
+      startedAt: projection.updatedAt,
+      completedAt: projection.updatedAt,
+      checkpointId: null,
+      contextHandoffId: null,
+    });
+    const plan = (ordinal: number, text: string, status: "active" | "superseded" = "active") => ({
+      id: PlanId.make(`plan-${ordinal}-${status}`),
+      threadId: projection.thread.id,
+      runId: RunId.make(`run-${ordinal}`),
+      nodeId: NodeId.make(`node-${ordinal}`),
+      kind: "todo_list" as const,
+      status,
+      steps: text === "" ? [] : [{ id: `step-${ordinal}`, text, status: "pending" as const }],
+    });
+    const runs = [run(1), run(2), run(3)];
+
+    expect(
+      findLatestTaskList({
+        ...projection,
+        runs,
+        plans: [plan(2, "Newest"), plan(1, "Older"), plan(3, "Replaced", "superseded")],
+      })?.steps[0]?.text,
+    ).toBe("Newest");
+    expect(
+      findLatestTaskList({ ...projection, runs, plans: [plan(1, "Older"), plan(2, "")] }),
+    ).toBeNull();
+  });
 
   it("waits for a dispatched turn item before adding queued input to the timeline", () => {
     const projection = makeThreadProjectionFixture();

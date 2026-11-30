@@ -1,5 +1,6 @@
 import type { OrchestrationV2PlanStep } from "@t3tools/contracts";
 import { CircleCheckIcon, CircleDotIcon, CircleIcon } from "lucide-react";
+import { msg, useGT, useMessages } from "gt-react";
 
 import { cn } from "../../lib/utils";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -11,10 +12,10 @@ const STEP_ICON = {
 } as const;
 
 const STEP_STATUS_LABEL = {
-  pending: "Pending",
-  running: "In progress",
-  completed: "Done",
-} as const;
+  pending: msg("Pending", { $context: "task step that has not started" }),
+  running: msg("In progress"),
+  completed: msg("Done"),
+} satisfies Record<OrchestrationV2PlanStep["status"], ReturnType<typeof msg>>;
 
 /** The thread's ODD feature tasks, or else the agent's latest todo list. */
 export function ThreadTasksPanel({
@@ -24,11 +25,13 @@ export function ThreadTasksPanel({
   steps: ReadonlyArray<OrchestrationV2PlanStep>;
   source: string | null;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const done = steps.filter((step) => step.status === "completed").length;
   return (
     <ThreadDetailsSection
       headingId="thread-details-tasks-heading"
-      title="Tasks"
+      title={gt("Tasks")}
       actions={
         <span className="flex min-w-0 items-center gap-2 text-2xs text-muted-foreground">
           {source ? <span className="truncate">{source}</span> : null}
@@ -45,7 +48,7 @@ export function ThreadTasksPanel({
             <li key={step.id} className="flex min-w-0 items-start gap-2.5 px-2.5 py-1">
               <Icon
                 role="img"
-                aria-label={STEP_STATUS_LABEL[step.status]}
+                aria-label={m(STEP_STATUS_LABEL[step.status])}
                 className={cn(
                   "mt-px size-3.5 shrink-0",
                   step.status === "completed"
