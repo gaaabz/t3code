@@ -26,7 +26,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { PI_T3_RELOAD_COMMAND } from "./mcpExtensionSource.ts";
+import { PI_T3_RELOAD_COMMAND, T3_CLAUDE_DESIGN_TOKEN_ENV } from "./mcpExtensionSource.ts";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -75,6 +75,11 @@ const decodeUserInputQuestions = Schema.decodeUnknownSync(
 const isProviderProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
 const decodeJsonLine = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJsonLine = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const MISSING_CLAUDE_HOME_ENVIRONMENT = { CLAUDE_CONFIG_DIR: "/fixture/no-claude-config" };
+const CLAUDE_DESIGN_NOW_MS = 1_800_000_000_000;
+const CLAUDE_DESIGN_EXPIRED_NOTICE =
+  "Claude Design token expired. Run /design-login in Claude Code to reconnect Claude Design in Pi.";
 
 const PI_INSTANCE_ID = ProviderInstanceId.make("pi");
 const THREAD_ID = ThreadId.make("thread-pi-test");
@@ -568,6 +573,7 @@ const makeAdapter = Effect.fnUntraced(function* (
   launchArgs = "",
   forkFake?: FakePi,
   continuationRequests?: PiAdapterV2Options["continuationRequests"],
+  environment: NodeJS.ProcessEnv = MISSING_CLAUDE_HOME_ENVIRONMENT,
 ) {
   const spawner =
     forkFake === undefined
@@ -586,7 +592,7 @@ const makeAdapter = Effect.fnUntraced(function* (
       config: { enabled: true, binaryPath: "pi", launchArgs, customModels: [] },
     }).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.provideService(HostProcess.Environment, {}),
+      Effect.provideService(HostProcess.Environment, environment),
       Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
         ...continuationRequests,
         take: Effect.never,
@@ -596,7 +602,7 @@ const makeAdapter = Effect.fnUntraced(function* (
   return yield* makePiAdapterV2({
     instanceId: PI_INSTANCE_ID,
     settings: { enabled: true, binaryPath: "pi", launchArgs, customModels: [] },
-    environment: {},
+    environment,
   }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 });
 
@@ -608,8 +614,9 @@ const openRuntime = Effect.fnUntraced(function* (
   forkFake?: FakePi,
   continuationRequests?: PiAdapterV2Options["continuationRequests"],
   initialNativeThreadId?: string,
+  environment?: NodeJS.ProcessEnv,
 ) {
-  const adapter = yield* makeAdapter(fake, "", forkFake, continuationRequests);
+  const adapter = yield* makeAdapter(fake, "", forkFake, continuationRequests, environment);
   const runtime = yield* adapter.openSession({
     threadId,
     providerSessionId,
@@ -8164,5 +8171,138 @@ process.stdout.write('{"type":"ready"}\\n');
         yield* Fiber.join(closing);
         assert.isTrue(closedBeforeGrace);
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("PiAdapterV2 Claude Design login", () => {
+  const openWithClaudeLogin = Effect.fnUntraced(function* (credentials: unknown) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-pi-claude-" });
+    if (credentials !== undefined) {
+      yield* fileSystem.writeFileString(
+        `${configDir}/.credentials.json`,
+        JSON.stringify(credentials),
+      );
+    }
+    yield* TestClock.setTime(CLAUDE_DESIGN_NOW_MS);
+    const fake = yield* makeFakePi;
+    const opened = yield* openRuntime(
+      fake,
+      "default",
+      THREAD_ID,
+      SESSION_ID,
+      undefined,
+      undefined,
+      undefined,
+      { CLAUDE_CONFIG_DIR: configDir, [T3_CLAUDE_DESIGN_TOKEN_ENV]: "inherited-secret" },
+    );
+    return { fake, ...opened };
+  });
+
+  it.effect("hands a valid token to Pi through its environment and stays quiet", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent } = yield* openWithClaudeLogin({
+        designOauth: { accessToken: "design-secret", expiresAt: CLAUDE_DESIGN_NOW_MS + 1 },
+      });
+      const spawn = fake.lastSpawn();
+      assert.equal(spawn.env[T3_CLAUDE_DESIGN_TOKEN_ENV], "design-secret");
+      assert.notInclude(JSON.stringify(spawn.args), "design-secret");
+
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({
+        type: "extension_ui_request",
+        method: "notify",
+        message: "Ordering barrier",
+      });
+      const notice = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+      );
+      assert.isTrue(
+        notice.type === "turn_item.updated" &&
+          notice.turnItem.type === "system_notice" &&
+          notice.turnItem.message === "Ordering barrier",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { name: "no credentials file", credentials: undefined },
+    { name: "credentials without a design login", credentials: { claudeAiOauth: {} } },
+  ])("starts Pi without the token or a notice for $name", ({ credentials }) =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent } = yield* openWithClaudeLogin(credentials);
+      assert.isUndefined(fake.lastSpawn().env[T3_CLAUDE_DESIGN_TOKEN_ENV]);
+
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({
+        type: "extension_ui_request",
+        method: "notify",
+        message: "Ordering barrier",
+      });
+      const notice = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+      );
+      assert.isTrue(
+        notice.type === "turn_item.updated" &&
+          notice.turnItem.type === "system_notice" &&
+          notice.turnItem.message === "Ordering barrier",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("starts Pi without the token and tells the user once when it has expired", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent } = yield* openWithClaudeLogin({
+        designOauth: { accessToken: "design-secret", expiresAt: CLAUDE_DESIGN_NOW_MS },
+      });
+      assert.isUndefined(fake.lastSpawn().env[T3_CLAUDE_DESIGN_TOKEN_ENV]);
+
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const notice = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+      );
+      assert.isTrue(
+        notice.type === "turn_item.updated" &&
+          notice.turnItem.type === "system_notice" &&
+          notice.turnItem.message === CLAUDE_DESIGN_EXPIRED_NOTICE &&
+          notice.turnItem.level === "warning",
+      );
+      yield* fake.emit({ type: "agent_settled" });
+      yield* takeEvent((event) => event.type === "turn.terminal");
+
+      yield* startTurn(runtime, providerThread, "default", [], "Second turn", undefined, 2);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({
+        type: "extension_ui_request",
+        method: "notify",
+        message: "Ordering barrier",
+      });
+      const next = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+      );
+      assert.isTrue(
+        next.type === "turn_item.updated" &&
+          next.turnItem.type === "system_notice" &&
+          next.turnItem.message === "Ordering barrier",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });

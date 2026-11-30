@@ -835,3 +835,52 @@ describe("Pi skill references", () => {
     }
   });
 });
+
+describe("Pi Claude Design registration", () => {
+  const claudeDesignServer = {
+    name: "claude_design",
+    config: {
+      url: "https://api.anthropic.com/v1/design/mcp",
+      headers: { Authorization: "Bearer design-secret" },
+    },
+  };
+
+  it.each([
+    { name: "alongside the t3-code bridge", withoutT3Mcp: false },
+    { name: "when the t3-code bridge environment is missing", withoutT3Mcp: true },
+  ])("registers claude_design $name", async ({ withoutT3Mcp }) => {
+    const bridge = await loadMcpBridge({
+      modern: true,
+      claudeDesignToken: "design-secret",
+      withoutT3Mcp,
+    });
+    assert.deepEqual(bridge.servers, [claudeDesignServer]);
+    assert.equal(
+      bridge.tools.some((tool) => tool.name.startsWith("mcp__t3-code__")),
+      !withoutT3Mcp,
+    );
+  });
+
+  it.each([
+    { name: "no token is configured", options: { modern: true } },
+    { name: "the token is empty", options: { modern: true, claudeDesignToken: "" } },
+    {
+      name: "Pi cannot register MCP servers",
+      options: { modern: false, claudeDesignToken: "design-secret" },
+    },
+  ])("registers nothing and keeps loading when $name", async ({ options }) => {
+    const bridge = await loadMcpBridge(options);
+    assert.deepEqual(bridge.servers, []);
+    assert.isTrue(bridge.tools.some((tool) => tool.name === "mcp__t3-code__delegate_task"));
+  });
+
+  it("keeps loading when Pi rejects the registration", async () => {
+    const bridge = await loadMcpBridge({
+      modern: true,
+      claudeDesignToken: "design-secret",
+      rejectsMcpServers: true,
+    });
+    assert.deepEqual(bridge.servers, []);
+    assert.isTrue(bridge.tools.some((tool) => tool.name === "mcp__t3-code__delegate_task"));
+  });
+});

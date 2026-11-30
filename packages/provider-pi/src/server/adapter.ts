@@ -79,6 +79,7 @@ import {
   type PiRpcError,
   type PiRpcRecord,
 } from "./rpc.ts";
+import { CLAUDE_DESIGN_EXPIRED_NOTICE, readClaudeDesignLogin } from "./claudeDesign.ts";
 import {
   buildPiRpcLaunch,
   materializePiT3McpExtension,
@@ -513,6 +514,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const scope = yield* Effect.scope;
       const cwd = input.runtimePolicy.cwd ?? host.paths.cwd;
       const mcpSession = yield* mcpSessions.read(input.threadId);
+      const claudeDesign = yield* readClaudeDesignLogin(options.environment).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      let claudeDesignNoticePending = claudeDesign.status === "expired";
       const provideCacheFs = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
         effect.pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -562,6 +568,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
             environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
             mcpSession,
+            claudeDesignToken:
+              claudeDesign.status === "ready" ? claudeDesign.accessToken : undefined,
             extensionPath,
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
@@ -3860,6 +3868,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   threadId: turnInput.threadId,
                   providerTurn,
                 });
+                if (claudeDesignNoticePending) {
+                  claudeDesignNoticePending = false;
+                  yield* emitSystemNotice(
+                    activeTurn,
+                    `claude-design-expired:${providerTurn.id}`,
+                    CLAUDE_DESIGN_EXPIRED_NOTICE,
+                    "warning",
+                  );
+                }
                 yield* updateProviderThread(state, {
                   status: "active",
                   firstRunOrdinal: state.providerThread.firstRunOrdinal ?? turnInput.runOrdinal,

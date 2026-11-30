@@ -2,6 +2,7 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 
 import {
+  T3_CLAUDE_DESIGN_TOKEN_ENV,
   T3_MCP_BEARER_ENV,
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
@@ -205,4 +206,55 @@ describe("materializePiT3McpExtension", () => {
       expect(anomalies).toEqual([]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+});
+
+describe("pi Claude Design token injection", () => {
+  const extensionPath = "/tmp/cache/pi-t3-mcp-extension.ts";
+
+  it("passes the token through the environment only, with or without the t3-code MCP session", () => {
+    for (const session of [mcpSession, undefined]) {
+      const launch = buildPiRpcLaunch({
+        launchArgs: ["--provider", "anthropic", "--model", "claude-sonnet"],
+        environment: { PATH: "/usr/bin" },
+        mcpSession: session,
+        extensionPath,
+        claudeDesignToken: "design-secret",
+      });
+      assert.equal(launch.env[T3_CLAUDE_DESIGN_TOKEN_ENV], "design-secret");
+      assert.notInclude(JSON.stringify(launch.args), "design-secret");
+    }
+  });
+
+  it("drops an inherited token unless T3 Code supplies one", () => {
+    const inherited = { PATH: "/usr/bin", [T3_CLAUDE_DESIGN_TOKEN_ENV]: "inherited-secret" };
+    const withoutToken = buildPiRpcLaunch({
+      launchArgs: [],
+      environment: inherited,
+      mcpSession: undefined,
+      extensionPath,
+    });
+    assert.isUndefined(withoutToken.env[T3_CLAUDE_DESIGN_TOKEN_ENV]);
+    assert.equal(withoutToken.env["PATH"], "/usr/bin");
+
+    const replaced = buildPiRpcLaunch({
+      launchArgs: [],
+      environment: inherited,
+      mcpSession: undefined,
+      extensionPath,
+      claudeDesignToken: "design-secret",
+    });
+    assert.equal(replaced.env[T3_CLAUDE_DESIGN_TOKEN_ENV], "design-secret");
+  });
+
+  it("withholds the token from processes that run without the T3 extension", () => {
+    const launch = buildPiRpcLaunch({
+      launchArgs: [],
+      environment: { [T3_CLAUDE_DESIGN_TOKEN_ENV]: "inherited-secret" },
+      mcpSession,
+      extensionPath,
+      disableExtensions: true,
+      claudeDesignToken: "design-secret",
+    });
+    assert.isUndefined(launch.env[T3_CLAUDE_DESIGN_TOKEN_ENV]);
+  });
 });

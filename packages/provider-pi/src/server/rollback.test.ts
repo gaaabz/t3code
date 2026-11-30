@@ -192,7 +192,7 @@ it.effect.each([
     const adapter = yield* makePiAdapterV2({
       instanceId,
       settings: { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
-      environment: {},
+      environment: { CLAUDE_CONFIG_DIR: "/fixture/no-claude-config" },
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
     const threadId = ThreadId.make("pi-rollback");
     const modelSelection = { instanceId, model: "default" };

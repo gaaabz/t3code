@@ -48,6 +48,17 @@ them; an ACP agent that doesn't support URL servers gets only the command ones. 
 them only when T3 Code starts the OpenCode server, not on one set by URL. Muse Code and Pi aren't
 supported yet.
 
+### Claude Design in Pi
+
+Pi sessions pick up Claude Design on their own once you've signed in to it from Claude Code. Run
+`/design-login` in Claude Code on the same machine as the T3 Code server. The next Pi session
+starts with a `claude_design` server, so its tools are named `mcp__claude_design__*`. T3 Code reuses
+the login Claude Code stored and never keeps a copy of it.
+
+The login expires. When it has, Pi still starts, without Claude Design, and the first turn of the
+session shows a notice asking you to run `/design-login` again. Start a new Pi session afterward to
+get the tools back. A `claude_design` server you set up in Pi's own `mcp.json` is used instead.
+
 ## Skills
 
 `"disabledSkills": ["grill-me"]` hides those skills from agents on the environment. Use each skill's

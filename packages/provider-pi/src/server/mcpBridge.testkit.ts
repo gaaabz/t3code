@@ -63,6 +63,9 @@ export async function loadMcpBridge(
     readonly allowsTool?: (name: string) => boolean;
     readonly runtimeMode?: string;
     readonly inputSchema?: Record<string, unknown>;
+    readonly claudeDesignToken?: string;
+    readonly withoutT3Mcp?: boolean;
+    readonly rejectsMcpServers?: boolean;
   } = {},
 ) {
   const handlers = new Map<string, AgentStartHook>();
@@ -103,8 +106,12 @@ export async function loadMcpBridge(
   await NodeVM.runInNewContext(`${source}\nt3McpExtension(pi)`, {
     process: {
       env: {
-        T3_MCP_URL: "http://fixture.invalid/mcp",
-        T3_MCP_BEARER_TOKEN: "fixture-token",
+        ...(options.withoutT3Mcp === true
+          ? {}
+          : { T3_MCP_URL: "http://fixture.invalid/mcp", T3_MCP_BEARER_TOKEN: "fixture-token" }),
+        ...(options.claudeDesignToken === undefined
+          ? {}
+          : { T3_CLAUDE_DESIGN_TOKEN: options.claudeDesignToken }),
         T3_PI_MCP_EXTENSION_PATH: "/fixture/pi-t3-extension.ts",
         T3_PI_RUNTIME_MODE: options.runtimeMode,
       },
@@ -171,8 +178,10 @@ export async function loadMcpBridge(
       ],
       ...(options.modern
         ? {
-            registerMcpServer: (name: string, config: Record<string, unknown>) =>
-              servers.push({ name, config }),
+            registerMcpServer: (name: string, config: Record<string, unknown>) => {
+              if (options.rejectsMcpServers === true) throw new Error("registration rejected");
+              servers.push({ name, config });
+            },
             unregisterMcpServer: () => servers.splice(0),
           }
         : {}),

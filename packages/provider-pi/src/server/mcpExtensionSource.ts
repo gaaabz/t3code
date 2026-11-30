@@ -6,6 +6,9 @@ export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
 
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
+export const T3_CLAUDE_DESIGN_TOKEN_ENV = "T3_CLAUDE_DESIGN_TOKEN";
+const CLAUDE_DESIGN_MCP_URL = "https://api.anthropic.com/v1/design/mcp";
+const CLAUDE_DESIGN_SERVER_NAME = "claude_design";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
@@ -25,6 +28,9 @@ import { Type } from "typebox";
 
 const URL_ENV = ${JSON.stringify(T3_MCP_URL_ENV)};
 const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
+const CLAUDE_DESIGN_TOKEN_ENV = ${JSON.stringify(T3_CLAUDE_DESIGN_TOKEN_ENV)};
+const CLAUDE_DESIGN_URL = ${JSON.stringify(CLAUDE_DESIGN_MCP_URL)};
+const CLAUDE_DESIGN_SERVER = ${JSON.stringify(CLAUDE_DESIGN_SERVER_NAME)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
@@ -424,6 +430,16 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       return { block: true, reason: \`\${event.toolName} was declined in T3 Code.\` };
     }
   });
+
+  const claudeDesignToken = env(CLAUDE_DESIGN_TOKEN_ENV);
+  if (claudeDesignToken !== undefined && "registerMcpServer" in pi && typeof pi.registerMcpServer === "function") {
+    try {
+      pi.registerMcpServer(CLAUDE_DESIGN_SERVER, {
+        url: CLAUDE_DESIGN_URL,
+        headers: { Authorization: "Bearer " + claudeDesignToken },
+      });
+    } catch {}
+  }
 
   const endpoint = env(URL_ENV);
   const token = env(TOKEN_ENV);
