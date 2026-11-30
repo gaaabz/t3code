@@ -26,7 +26,7 @@ import {
 } from "./keybindings";
 
 export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
-export type ComposerSlashCommand = "model" | "side" | "btw" | "reload" | "clear";
+export type ComposerSlashCommand = "model" | "side" | "btw" | "reload" | "clear" | "name";
 export type ComposerSubmissionIntent = "foreground" | "background" | "alternate";
 
 export interface ComposerTrigger {
@@ -34,6 +34,11 @@ export interface ComposerTrigger {
   query: string;
   rangeStart: number;
   rangeEnd: number;
+}
+
+export function parseNameComposerCommand(text: string): { title: string } | null {
+  const match = /^\/name(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  return match ? { title: (match[1] ?? "").replace(/\s+/g, " ").trim() } : null;
 }
 
 export function isPathSuggestionCurrent(

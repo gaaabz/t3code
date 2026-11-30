@@ -23,6 +23,7 @@ import {
   extendReplacementRangeForTrailingSpace,
   formatAssistantCitationForComposer,
   isPathSuggestionCurrent,
+  parseNameComposerCommand,
   replaceTextRange,
 } from "./composer-logic";
 import { slashCommandItemsForPromptPosition } from "./components/chat/composerSlashCommandSearch";
@@ -611,9 +612,35 @@ describe("extendReplacementRangeForTrailingSpace", () => {
   });
 });
 
+describe("parseNameComposerCommand", () => {
+  it("returns the trimmed title after /name", () => {
+    expect(parseNameComposerCommand("/name foo")).toEqual({ title: "foo" });
+    expect(parseNameComposerCommand("  /NAME   Fix the login bug  ")).toEqual({
+      title: "Fix the login bug",
+    });
+  });
+
+  it("collapses line breaks inside the title", () => {
+    expect(parseNameComposerCommand("/name one\ntwo   three")).toEqual({ title: "one two three" });
+  });
+
+  it("returns an empty title when nothing follows /name", () => {
+    expect(parseNameComposerCommand("/name")).toEqual({ title: "" });
+    expect(parseNameComposerCommand("/name   ")).toEqual({ title: "" });
+    expect(parseNameComposerCommand("/name\n")).toEqual({ title: "" });
+  });
+
+  it("ignores other text", () => {
+    expect(parseNameComposerCommand("/names foo")).toBeNull();
+    expect(parseNameComposerCommand("/rename foo")).toBeNull();
+    expect(parseNameComposerCommand("please /name foo")).toBeNull();
+    expect(parseNameComposerCommand("name foo")).toBeNull();
+  });
+});
+
 describe("side chat slash commands", () => {
   it("are not offered after the start of a message", () => {
-    const items = (["side", "btw", "clear", "model"] as const).map((command) => ({
+    const items = (["side", "btw", "clear", "name", "model"] as const).map((command) => ({
       id: `slash:${command}`,
       type: "slash-command" as const,
       command,

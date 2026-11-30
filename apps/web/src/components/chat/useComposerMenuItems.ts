@@ -75,6 +75,7 @@ export function useComposerMenuItems({
   sideChatAvailable,
   sideChatDisabledReason,
   reloadSessionAvailable,
+  nameCommandAvailable,
   freshSessionAvailable,
   compactSlashCommandAvailable,
   selectedProvider,
@@ -96,6 +97,7 @@ export function useComposerMenuItems({
   readonly sideChatAvailable: boolean;
   readonly sideChatDisabledReason: string | null;
   readonly reloadSessionAvailable: boolean;
+  readonly nameCommandAvailable: boolean;
   readonly freshSessionAvailable: boolean;
   readonly compactSlashCommandAvailable: boolean;
   readonly selectedProvider: ProviderDriverKind;
@@ -293,6 +295,17 @@ export function useComposerMenuItems({
               },
             ] as const)
           : []),
+        ...(nameCommandAvailable
+          ? ([
+              {
+                id: "slash:name",
+                type: "slash-command",
+                command: "name",
+                label: "/name",
+                description: gt("Rename this thread and Pi session"),
+              },
+            ] as const)
+          : []),
         ...(freshSessionAvailable
           ? ([
               {
@@ -336,7 +349,8 @@ export function useComposerMenuItems({
       const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
         (item) =>
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
-          (item.command.name !== "clear" || !freshSessionAvailable),
+          (item.command.name !== "clear" || !freshSessionAvailable) &&
+          (item.command.name !== "name" || !nameCommandAvailable),
       );
       const slashCommandItems = slashCommandItemsForPromptPosition(
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],

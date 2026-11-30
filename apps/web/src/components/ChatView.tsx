@@ -2777,6 +2777,23 @@ export default function ChatView(props: ChatViewProps) {
       });
     });
   });
+  const nameCommandAvailable = isServerThread && canOperateThread && selectedProvider === "pi";
+  const renameThreadFromCommandStable = useStableCallback((title: string) => {
+    if (serverThread === null || title === serverThread.title) return;
+    void updateThreadMetadata({
+      environmentId: serverThread.environmentId,
+      input: { threadId: serverThread.id, title },
+    }).then((result) => {
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: gt("Failed to rename thread"),
+          description: error instanceof Error ? error.message : gt("An error occurred."),
+        });
+      }
+    });
+  });
   const armFreshSessionStable = useStableCallback(() => armFreshSession(routeThreadKey));
   const handleRestoreThreadBranch = () => {
     if (!canWriteSourceControl) return;
@@ -3233,6 +3250,7 @@ export default function ChatView(props: ChatViewProps) {
     panelAnimationDurationMs,
     keepFullHistory,
     freshSessionAvailable: freshSessionCommandAvailable,
+    onNameCommand: nameCommandAvailable ? renameThreadFromCommandStable : undefined,
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
@@ -4020,6 +4038,7 @@ export default function ChatView(props: ChatViewProps) {
                                     ? openUsageLimits
                                     : undefined
                                 }
+                                nameCommandAvailable={nameCommandAvailable}
                                 onReloadSessionCommand={
                                   isServerThread && !isWorking ? reloadSessionStable : undefined
                                 }

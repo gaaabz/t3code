@@ -138,6 +138,7 @@ Type `/` for commands or `$` for skills from the selected environment and provid
 - `/compact` reduces context usage when supported by the provider.
 - `/clear` starts a fresh provider session in the same thread (earlier messages and diffs stay visible above a **New session** divider).
 - After you add or change skills, plugins, or extensions, send `/reload` or use **Reload agent session** in the command palette on web and desktop. Claude and Pi reload them in place; other providers restart the agent on your next message. If a change still does not show up, such as a new MCP server, use **Restart agent session**.
+- On Pi threads, `/name <title>` renames the thread and the Pi session; Pi receives the new name with your next message. Without a title, nothing changes.
 - Turn on **Settings → Appearance → Thread details → Context window** to view reported context usage. For automatic idle compaction on Claude, see [compact long conversations](./providers-claude.md#compact-long-conversations).
 
 ## Goals
