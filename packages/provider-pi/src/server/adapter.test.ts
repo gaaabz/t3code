@@ -2342,6 +2342,43 @@ describe("PiAdapterV2", () => {
   );
 
   it.effect.each([
+    { source: "inherited", instance: [], expected: undefined },
+    {
+      source: "set on the instance",
+      instance: [{ name: "PI_PROGRAM_STATUS_APP", value: "gentle-shell", sensitive: false }],
+      expected: "gentle-shell",
+    },
+  ])("passes a desktop status app that is $source as $expected", ({ instance, expected }) =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const adapter = yield* PiAdapterV2Driver.create({
+        instanceId: PI_INSTANCE_ID,
+        displayName: undefined,
+        enabled: true,
+        environment: instance,
+        config: { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
+      }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fake.spawner),
+        Effect.provideService(HostProcess.Environment, {
+          ...MISSING_CLAUDE_HOME_ENVIRONMENT,
+          PI_PROGRAM_STATUS_APP: "gentle-shell",
+        }),
+        Effect.provideService(ProviderContinuationRequests.ProviderContinuationRequests, {
+          offer: () => Effect.void,
+          take: Effect.never,
+        }),
+      );
+      yield* adapter.openSession({
+        threadId: THREAD_ID,
+        providerSessionId: SESSION_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      assert.equal(fake.lastSpawn().env.PI_PROGRAM_STATUS_APP, expected);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
     { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:mode default super-yolo" },
     { origin: "a scheduled task", sender: SCHEDULED_SENDER, text: "/gentle:yolo enable" },
     { origin: "another thread", sender: PEER_SENDER, text: "/gentle:desktop" },
