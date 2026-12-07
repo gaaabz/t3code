@@ -2385,6 +2385,9 @@ describe("PiAdapterV2", () => {
     { origin: "an agent", sender: AGENT_SENDER, text: "  \n/GENTLE:Mode default yolo" },
     { origin: "an agent", sender: AGENT_SENDER, text: "\t/Gentle:YOLO" },
     { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:DESKTOP\n{}" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:rdd" },
+    { origin: "a scheduled task", sender: SCHEDULED_SENDER, text: "/gentle:review-mode disable" },
+    { origin: "another thread", sender: PEER_SENDER, text: "/Gentle:Review-Mode enable" },
   ])("refuses $text sent by $origin", ({ sender, text }) =>
     Effect.gen(function* () {
       const { fake, start } = yield* openGatedTurn(text, sender);
@@ -2397,6 +2400,9 @@ describe("PiAdapterV2", () => {
 
   it.effect.each([
     { origin: "a person", sender: {}, text: "/gentle:mode default yolo" },
+    { origin: "a person", sender: {}, text: "/gentle:rdd" },
+    { origin: "a person", sender: {}, text: "/gentle:review-mode disable" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:review-session-permission revoke" },
     { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:profiles" },
     { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:models" },
     { origin: "a scheduled task", sender: SCHEDULED_SENDER, text: "Explain /gentle:mode" },
