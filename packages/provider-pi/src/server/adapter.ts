@@ -336,8 +336,10 @@ const PI_PERSON_ONLY_REFUSAL =
   "/gentle: commands can only be sent by a person typing in this thread";
 
 function isRefusedPiCommand(message: ProviderAdapter.ProviderAdapterV2TurnMessage): boolean {
+  // Message-mode question answers are stamped user/server, even when an agent wrote them.
   const sentByPerson =
     message.createdBy === "user" &&
+    message.creationSource !== "server" &&
     message.scheduledTaskId === undefined &&
     message.senderThreadId === undefined;
   return !sentByPerson && PI_PERSON_ONLY_COMMAND.test(message.text.trim());
