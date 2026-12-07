@@ -391,6 +391,19 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
+  it.effect("keeps prepared server bytecode out of Windows installers only", () =>
+    Effect.gen(function* () {
+      const afterPack = (platform: "mac" | "linux" | "win", target: string) =>
+        createBuildConfig(platform, target, "0.0.33", false, false, undefined, undefined).pipe(
+          Effect.map((config) => config.afterPack),
+        );
+
+      assert.isUndefined(yield* afterPack("win", "nsis"));
+      assert.include(yield* afterPack("mac", "dmg"), "prepare-server-compile-cache.cjs");
+      assert.include(yield* afterPack("linux", "AppImage"), "linux-after-pack.ts");
+    }),
+  );
+
   it.effect("names updatable AppImages without a version and apart per channel", () =>
     Effect.gen(function* () {
       const appImageName = (version: string) =>

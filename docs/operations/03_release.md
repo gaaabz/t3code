@@ -43,6 +43,8 @@ Labeling a same-repo PR `relay:preview` deploys stage `pr-<number>` (cleaned up 
 
 Windows packages the bundled server and its unpacked native modules in `resources/server.asar` (+ `server.asar.unpacked`) and embeds the matching-architecture Linux CLI archive as `resources/wsl-runtime.tar.gz` + SHA-256 sidecar (passed via `--wsl-runtime`). Avoid whole-package smart unpacking (keeps unpacked file counts and NSIS differential blockmaps bounded). `scripts/build-desktop-artifact.ts` enforces all structural, native-load, and WSL archive checks at build time.
 
+Windows installers ship no prepared server bytecode, whichever host builds them: it adds one loose file per server chunk, so it outgrows the file budget whenever the bundle splits further. The server compiles its cache on first launch instead.
+
 ## One-time credentials setup
 
 ### npm OIDC trusted publishing
