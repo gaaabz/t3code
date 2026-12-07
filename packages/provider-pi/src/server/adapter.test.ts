@@ -2391,6 +2391,15 @@ describe("PiAdapterV2", () => {
     { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:dev-binary C:\\tmp\\gentle-ai.exe" },
     { origin: "a scheduled task", sender: SCHEDULED_SENDER, text: "/gentle:dev-binary off" },
     { origin: "another thread", sender: PEER_SENDER, text: "/Gentle:Dev-Binary off" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:telemetry disable" },
+    {
+      origin: "a scheduled task",
+      sender: SCHEDULED_SENDER,
+      text: "/gentle:install-review --force",
+    },
+    { origin: "another thread", sender: PEER_SENDER, text: "/gentle:profiles publish x" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "\r\n  /GENTLE:background-subagents off" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:review-session-permission revoke" },
   ])("refuses $text sent by $origin", ({ sender, text }) =>
     Effect.gen(function* () {
       const { fake, start } = yield* openGatedTurn(text, sender);
@@ -2406,9 +2415,10 @@ describe("PiAdapterV2", () => {
     { origin: "a person", sender: {}, text: "/gentle:rdd" },
     { origin: "a person", sender: {}, text: "/gentle:review-mode disable" },
     { origin: "a person", sender: {}, text: "/gentle:dev-binary off" },
-    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:review-session-permission revoke" },
-    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:profiles" },
-    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:models" },
+    { origin: "a person", sender: {}, text: "/gentle:telemetry disable" },
+    { origin: "a person", sender: {}, text: "/gentle:profiles publish x" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "/compact-notes" },
+    { origin: "another thread", sender: PEER_SENDER, text: "Hello pi" },
     { origin: "a scheduled task", sender: SCHEDULED_SENDER, text: "Explain /gentle:mode" },
   ])("forwards $text sent by $origin", ({ sender, text }) =>
     Effect.gen(function* () {
