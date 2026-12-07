@@ -437,13 +437,14 @@ interface PendingPiPrompt {
 }
 
 /**
- * The ask_user_question extension misreads typed text sent as a select value, so a custom answer
- * picks the select's last "Type something." line and answers the input dialog that follows.
+ * Ask-user extensions misread typed text sent as a select value, so a custom answer picks the
+ * select's trailing free-text line and answers the input dialog that follows.
  */
 interface PiCustomAnswerRoute {
   readonly optionLines: ReadonlyArray<unknown>;
   readonly sentinel: string;
   readonly followUpTitlePrefix: string;
+  readonly followUpPlaceholder: string;
 }
 
 function piApprovalRequestKind(title: string): "command" | "file-change" {
@@ -656,9 +657,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         ProviderAdapter.ProviderAdapterV2Error | Cause.Done
       >();
       const pendingPrompts = new Map<string, PendingPiPrompt>();
-      // Custom answers waiting for their ask_user_question follow-up input, keyed by title prefix.
+      // Custom answers waiting for their ask-user follow-up input, keyed by title prefix.
       // FIFO per prefix: the extension asks each follow-up right after its own select is answered.
-      const customAnswerFollowUps = new Map<string, string[]>();
+      const customAnswerFollowUps = new Map<string, { placeholder: string; values: string[] }>();
       const sessionApprovals = new Set<string>();
       // Async pi-subagents runs launched in this session, by async id, until they settle.
       const piAsyncRuns = new Map<
@@ -2059,19 +2060,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           return;
         }
         if (nativeRequestId === undefined) return;
-        // The extension's follow-up input has an empty placeholder; its multi-select input does not.
-        const inputTitle =
-          method === "input" && event["placeholder"] === ""
-            ? (recordString(event, "title") ?? "")
-            : "";
-        const followUpPrefix = Array.from(customAnswerFollowUps.keys())
-          .filter((prefix) => inputTitle.startsWith(prefix))
+        const inputTitle = method === "input" ? (recordString(event, "title") ?? "") : "";
+        // The placeholder tells a follow-up apart from rpiv's multi-select input of the same question.
+        const followUpPrefix = Array.from(customAnswerFollowUps)
+          .filter(
+            ([prefix, followUp]) =>
+              followUp.placeholder === event["placeholder"] && inputTitle.startsWith(prefix),
+          )
           .reduce<string | undefined>(
-            (longest, prefix) => (prefix.length > (longest?.length ?? -1) ? prefix : longest),
+            (longest, [prefix]) => (prefix.length > (longest?.length ?? -1) ? prefix : longest),
             undefined,
           );
         if (followUpPrefix !== undefined) {
-          const queued = customAnswerFollowUps.get(followUpPrefix) ?? [];
+          const queued = customAnswerFollowUps.get(followUpPrefix)?.values ?? [];
           const value = queued.shift() ?? "";
           if (queued.length === 0) customAnswerFollowUps.delete(followUpPrefix);
           yield* connection.send({ type: "extension_ui_response", id: nativeRequestId, value });
@@ -2153,7 +2154,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         };
         const askUser =
           method === "select" && turn !== null
-            ? piAskUserSingleSelectQuestion(nativeRequestId, title, event, turn.toolArgs)
+            ? (piAskUserSingleSelectQuestion(nativeRequestId, title, event, turn.toolArgs) ??
+              piGentleAskQuestion(nativeRequestId, title, event, turn.toolArgs))
             : undefined;
         const turnItem: OrchestrationV2TurnItem =
           method === "confirm"
@@ -4083,10 +4085,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               response["value"].trim().length > 0 &&
               !route.optionLines.includes(response["value"])
             ) {
-              customAnswerFollowUps.set(route.followUpTitlePrefix, [
-                ...(customAnswerFollowUps.get(route.followUpTitlePrefix) ?? []),
-                response["value"],
-              ]);
+              customAnswerFollowUps.set(route.followUpTitlePrefix, {
+                placeholder: route.followUpPlaceholder,
+                values: [
+                  ...(customAnswerFollowUps.get(route.followUpTitlePrefix)?.values ?? []),
+                  response["value"],
+                ],
+              });
               response = { value: route.sentinel };
             }
             yield* connection.send({
@@ -5189,7 +5194,76 @@ function piAskUserSingleSelectQuestion(
           optionLines,
           sentinel,
           followUpTitlePrefix: `${prefix}${text}\n\n${optionLines.join("\n")}\n\n`,
+          followUpPlaceholder: "",
         },
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * gentle-pi asks over RPC with bare option labels, so the header and descriptions come from the
+ * tool call's arguments. A multi-select arrives as repeated "[ ] label" selects ending in "Done".
+ */
+function piGentleAskQuestion(
+  questionId: string,
+  title: string,
+  event: PiRpcRecord,
+  toolArgs: ReadonlyMap<string, unknown>,
+):
+  | {
+      question: OrchestrationV2UserInputQuestion;
+      customAnswerRoute: PiCustomAnswerRoute | undefined;
+    }
+  | undefined {
+  const lines = event["options"];
+  if (!Array.isArray(lines)) return undefined;
+  for (const args of toolArgs.values()) {
+    const questions = recordField(args, "questions");
+    const isChoice = !Array.isArray(questions);
+    const sentinel = isChoice ? "Type your answer" : "Type something.";
+    for (const entry of Array.isArray(questions) ? questions : [args]) {
+      const text = recordString(entry, "question");
+      const header = isChoice ? undefined : recordString(entry, "header");
+      const choices = recordField(entry, "options");
+      if (!text?.trim() || !Array.isArray(choices)) continue;
+      if (title !== (isChoice ? text : `${header}: ${text}`)) continue;
+      const offersCustom = lines.length > choices.length && lines.at(-1) === sentinel;
+      if (!isChoice && !offersCustom) continue;
+      const optionLines = offersCustom ? lines.slice(0, -1) : lines;
+      const isToggleRound =
+        !isChoice && optionLines.length === choices.length + 1 && optionLines.at(-1) === "Done";
+      if (!isToggleRound && optionLines.length !== choices.length) continue;
+      const matchesChoices = choices.every((choice, index) => {
+        const label = recordString(choice, "label");
+        const line = optionLines[index];
+        return isToggleRound ? line === `[ ] ${label}` || line === `[x] ${label}` : line === label;
+      });
+      if (!matchesChoices) continue;
+      return {
+        question: {
+          id: questionId,
+          header: header?.trim() || "Question",
+          question: text.trim(),
+          options: optionLines.map((line, index) => {
+            const label = String(line).trim() || `Option ${index + 1}`;
+            return {
+              label,
+              description: recordString(choices[index], "description")?.trim() || label,
+              value: String(line),
+            };
+          }),
+          ...(offersCustom ? {} : { allowCustomAnswer: false }),
+        },
+        customAnswerRoute: offersCustom
+          ? {
+              optionLines,
+              sentinel,
+              followUpTitlePrefix: title,
+              followUpPlaceholder: "Type your answer",
+            }
+          : undefined,
       };
     }
   }
