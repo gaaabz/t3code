@@ -12,10 +12,13 @@ const STEP_ICON = {
 } as const;
 
 const STEP_STATUS_LABEL = {
-  pending: msg("Pending", { $context: "task step that has not started" }),
+  pending: msg({ context: "task step that has not started" })`Pending`,
   running: msg("In progress"),
   completed: msg("Done"),
-} satisfies Record<OrchestrationV2PlanStep["status"], ReturnType<typeof msg>>;
+} satisfies Record<
+  OrchestrationV2PlanStep["status"],
+  Parameters<ReturnType<typeof useMessages>>[0]
+>;
 
 /** The thread's ODD feature tasks, or else the agent's latest todo list. */
 export function ThreadTasksPanel({
@@ -31,7 +34,7 @@ export function ThreadTasksPanel({
   return (
     <ThreadDetailsSection
       headingId="thread-details-tasks-heading"
-      title={gt("Tasks")}
+      title={gt`Tasks`}
       actions={
         <span className="flex min-w-0 items-center gap-2 text-2xs text-muted-foreground">
           {source ? <span className="truncate">{source}</span> : null}

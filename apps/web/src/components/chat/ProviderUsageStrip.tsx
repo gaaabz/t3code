@@ -129,12 +129,9 @@ function ProviderUsageGroupView({
             const resetsAt = metric.resetsAt ? Date.parse(metric.resetsAt) : Number.NaN;
             return (
               <span key={metric.key} className="text-muted-foreground">
-                {gt("{label}: {percent}% used", {
-                  label: METRIC_LABEL[metric.key],
-                  percent: Math.round(metric.usedPercent),
-                })}
+                {gt`${{ label: METRIC_LABEL[metric.key] }}: ${{ percent: Math.round(metric.usedPercent) }}% used`}
                 {resetsAt > now
-                  ? gt(" · resets in {duration}", { duration: formatDuration(resetsAt - now, m) })
+                  ? gt` · resets in ${{ duration: formatDuration(resetsAt - now, m) }}`
                   : ""}
               </span>
             );
