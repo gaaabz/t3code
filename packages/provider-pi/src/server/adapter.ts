@@ -331,9 +331,9 @@ function piToolOutput(result: unknown, toolName: string): unknown {
   };
 }
 
-const PI_PERSON_ONLY_COMMAND = /^\/gentle:(?:mode|yolo|desktop)(?![\w-])/iu;
+const PI_PERSON_ONLY_COMMAND = /^\/gentle:(?:mode|yolo|desktop|rdd|review-mode)(?![\w-])/iu;
 const PI_PERSON_ONLY_REFUSAL =
-  "/gentle:mode, /gentle:yolo and /gentle:desktop can only be sent by a person typing in this thread";
+  "/gentle:mode, /gentle:yolo, /gentle:desktop, /gentle:rdd and /gentle:review-mode can only be sent by a person typing in this thread";
 
 function isRefusedPiCommand(message: ProviderAdapter.ProviderAdapterV2TurnMessage): boolean {
   const sentByPerson =
