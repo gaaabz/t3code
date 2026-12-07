@@ -676,6 +676,7 @@ const startTurn = Effect.fnUntraced(function* (
   runOrdinal = 1,
   threadId = THREAD_ID,
   continuation = false,
+  sender: Partial<ProviderAdapter.ProviderAdapterV2TurnMessage> = {},
 ) {
   const appThread = yield* makeAppThread(model, threadId);
   const runId = RunId.make(`run:${threadId}:${runOrdinal}`);
@@ -694,11 +695,42 @@ const startTurn = Effect.fnUntraced(function* (
       attachments,
       createdBy: continuation ? "agent" : "user",
       creationSource: continuation ? "provider" : "web",
+      ...sender,
     },
     modelSelection: selection ?? modelSelection(model),
     runtimePolicy,
   });
 });
+
+const openGatedTurn = Effect.fnUntraced(function* (
+  text: string,
+  sender: Partial<ProviderAdapter.ProviderAdapterV2TurnMessage>,
+) {
+  const fake = yield* makeFakePi;
+  const { runtime, takeEvent } = yield* openRuntime(fake);
+  const providerThread = yield* runtime.ensureThread({
+    threadId: THREAD_ID,
+    modelSelection: modelSelection("default"),
+    runtimePolicy,
+  });
+  const start = startTurn(
+    runtime,
+    providerThread,
+    "default",
+    [],
+    text,
+    undefined,
+    1,
+    THREAD_ID,
+    false,
+    sender,
+  );
+  return { fake, runtime, takeEvent, providerThread, start };
+});
+
+const AGENT_SENDER = { createdBy: "agent", creationSource: "mcp" } as const;
+const SCHEDULED_SENDER = { scheduledTaskId: "scheduled-task:pi" as never };
+const PEER_SENDER = { senderThreadId: ThreadId.make("thread-pi-peer") };
 
 describe("PiAdapterV2", () => {
   it.effect(
@@ -2306,6 +2338,71 @@ describe("PiAdapterV2", () => {
       const spawn = fake.lastSpawn();
       assert.equal(spawn.env.GENTLE_SHELL_INTERACTIVE_HOST, "0");
       assert.equal(spawn.env.GENTLE_DESIGN_OPEN_BROWSER, "1");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:mode default super-yolo" },
+    { origin: "a scheduled task", sender: SCHEDULED_SENDER, text: "/gentle:yolo enable" },
+    { origin: "another thread", sender: PEER_SENDER, text: "/gentle:desktop" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "  \n/GENTLE:Mode default yolo" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "\t/Gentle:YOLO" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:DESKTOP\n{}" },
+  ])("refuses $text sent by $origin", ({ sender, text }) =>
+    Effect.gen(function* () {
+      const { fake, start } = yield* openGatedTurn(text, sender);
+      const error = yield* Effect.flip(start);
+      assert.equal(error._tag, "ProviderAdapterTurnStartError");
+      assert.include(String(error.cause), "can only be sent by a person");
+      assert.isFalse(fake.allRequests().some((request) => request.type === "prompt"));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { origin: "a person", sender: {}, text: "/gentle:mode default yolo" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:profiles" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:models" },
+    { origin: "a scheduled task", sender: SCHEDULED_SENDER, text: "Explain /gentle:mode" },
+  ])("forwards $text sent by $origin", ({ sender, text }) =>
+    Effect.gen(function* () {
+      const { fake, start } = yield* openGatedTurn(text, sender);
+      yield* start;
+      const prompt = yield* fake.takeRequest("prompt");
+      assert.equal(prompt["message"], text);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("refuses a permission command an agent steers into a running turn", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread, start } = yield* openGatedTurn(
+        "Hello pi",
+        {},
+      );
+      fake.deferNextLifecycle("prompt");
+      yield* start;
+      yield* fake.takeRequest("prompt");
+      const running = yield* takeEvent((event) => event.type === "provider_turn.updated");
+      if (running.type !== "provider_turn.updated") return assert.fail("Expected a running turn");
+      const error = yield* Effect.flip(
+        runtime.steerTurn({
+          threadId: THREAD_ID,
+          runId: RunId.make(`run:${THREAD_ID}:1`),
+          providerThread,
+          providerTurnId: running.providerTurn.id,
+          message: {
+            messageId: "message:gated-steer" as never,
+            text: "/gentle:yolo enable",
+            attachments: [],
+            ...AGENT_SENDER,
+          },
+        }),
+      );
+      assert.equal(error._tag, "ProviderAdapterSteerRunError");
+      assert.include(String(error.cause), "can only be sent by a person");
+      assert.lengthOf(
+        fake.allRequests().filter((request) => request.type === "prompt"),
+        1,
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
