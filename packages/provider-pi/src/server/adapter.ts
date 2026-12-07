@@ -565,8 +565,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         return yield* Effect.gen(function* () {
           const launch = buildPiRpcLaunch({
             launchArgs: resolvedLaunchArgs.args,
-            // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
-            environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
+            environment: {
+              // gentle-pi treats `--mode rpc` as headless, with no ask-user dialogs, without this.
+              GENTLE_SHELL_INTERACTIVE_HOST: "1",
+              GENTLE_DESIGN_OPEN_BROWSER: "0",
+              ...options.environment,
+              // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
+              T3CODE_THREAD_ID: input.threadId,
+            },
             mcpSession,
             claudeDesignToken:
               claudeDesign.status === "ready" ? claudeDesign.accessToken : undefined,

@@ -118,6 +118,8 @@ describe("pi T3 MCP injection", () => {
       disableExtensions: true,
       disableTools: true,
     });
+    assert.isUndefined(launch.env.GENTLE_SHELL_INTERACTIVE_HOST);
+    assert.isUndefined(launch.env.GENTLE_DESIGN_OPEN_BROWSER);
     assert.deepEqual(launch.args, [
       "--mode",
       "rpc",

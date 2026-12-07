@@ -2290,7 +2290,22 @@ describe("PiAdapterV2", () => {
       assert.equal(spawn.env.T3_MCP_BEARER_TOKEN, "secret-pi-token");
       assert.equal(spawn.env.T3_PI_RUNTIME_MODE, "full-access");
       assert.equal(spawn.env.T3CODE_THREAD_ID, THREAD_ID);
-      assert.isUndefined(spawn.env.GENTLE_SHELL_INTERACTIVE_HOST);
+      assert.equal(spawn.env.GENTLE_SHELL_INTERACTIVE_HOST, "1");
+      assert.equal(spawn.env.GENTLE_DESIGN_OPEN_BROWSER, "0");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps the gentle-pi host values defined by the provider instance", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      yield* openRuntime(fake, "default", THREAD_ID, SESSION_ID, undefined, undefined, undefined, {
+        ...MISSING_CLAUDE_HOME_ENVIRONMENT,
+        GENTLE_SHELL_INTERACTIVE_HOST: "0",
+        GENTLE_DESIGN_OPEN_BROWSER: "1",
+      });
+      const spawn = fake.lastSpawn();
+      assert.equal(spawn.env.GENTLE_SHELL_INTERACTIVE_HOST, "0");
+      assert.equal(spawn.env.GENTLE_DESIGN_OPEN_BROWSER, "1");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -2597,6 +2612,8 @@ describe("PiAdapterV2", () => {
       const resumed = yield* runtime.resumeThread({ providerThread: otherCwd });
       const args = forkFake.lastSpawn().args;
       assert.equal(args[args.indexOf("--fork") + 1], otherCwd.nativeThreadRef?.nativeId);
+      assert.isUndefined(forkFake.lastSpawn().env.GENTLE_SHELL_INTERACTIVE_HOST);
+      assert.isUndefined(forkFake.lastSpawn().env.GENTLE_DESIGN_OPEN_BROWSER);
       assert.equal(lastSwitch(), forkFile);
       assert.equal(resumed.nativeThreadRef?.nativeId, forkFile);
 
