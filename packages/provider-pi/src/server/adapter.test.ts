@@ -6425,6 +6425,55 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("shows a gentle-pi todo result as a todo list", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "todo-call",
+        toolName: "todo",
+        result: {
+          content: [{ type: "text", text: "updated" }],
+          details: {
+            gentleTodo: {
+              tasks: [
+                { id: 1, title: "Map the adapter", status: "done" },
+                { id: 2, title: "Write tests", status: "in_progress" },
+                { id: 3, title: "Wait for review", status: "blocked", note: "reviewer" },
+                { id: 4, title: "Rewrite contracts", status: "dropped" },
+              ],
+              nextId: 5,
+              updatedTurn: 1,
+            },
+          },
+        },
+        isError: false,
+      });
+      const event = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "todo_list",
+      );
+      if (event.type !== "turn_item.updated" || event.turnItem.type !== "todo_list") {
+        return assert.fail("expected a todo list");
+      }
+      assert.deepEqual(
+        event.turnItem.steps.map(({ text, status }) => [text, status]),
+        [
+          ["Map the adapter", "completed"],
+          ["Write tests", "running"],
+          ["Wait for review", "pending"],
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect.each(["Which database?\n1. Postgres\n2. Type something.\nType your answer:", "   "])(
     "asks an input dialog's title when its placeholder is blank, with title '%s'",
     (title) =>
