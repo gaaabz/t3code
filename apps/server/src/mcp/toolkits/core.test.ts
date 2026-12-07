@@ -642,6 +642,36 @@ it.effect("handoff analytics read only the caller's active run and its message",
   );
 });
 
+it.effect("t3_queue refuses to edit a queued message into a gentle command", () => {
+  const dispatched: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const edit = (text: string) =>
+      server
+        .callTool({
+          name: "t3_queue",
+          arguments: { action: "edit", queuedRunId: "run:queued", text },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const refused = yield* edit(" \n/Gentle:Mode default super-yolo");
+    expect(refused.isError).toBe(true);
+    const mentioned = yield* edit("Explain /gentle:mode");
+    expect(mentioned.isError).not.toBe(true);
+    expect(dispatched).toMatchObject([{ text: "Explain /gentle:mode" }]);
+  }).pipe(
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(historyReads([], { attachments: [], dispatched })),
+      ),
+    ),
+  );
+});
+
 it.effect("rejects an unknown organize target instead of archiving the calling thread", () => {
   const dispatched: Array<unknown> = [];
   return Effect.gen(function* () {
