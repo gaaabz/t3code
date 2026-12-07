@@ -731,6 +731,8 @@ const openGatedTurn = Effect.fnUntraced(function* (
 const AGENT_SENDER = { createdBy: "agent", creationSource: "mcp" } as const;
 const SCHEDULED_SENDER = { scheduledTaskId: "scheduled-task:pi" as never };
 const PEER_SENDER = { senderThreadId: ThreadId.make("thread-pi-peer") };
+const SERVER_SENDER = { creationSource: "server" } as const;
+const MOBILE_SENDER = { creationSource: "mobile" } as const;
 
 describe("PiAdapterV2", () => {
   it.effect(
@@ -2400,6 +2402,9 @@ describe("PiAdapterV2", () => {
     { origin: "another thread", sender: PEER_SENDER, text: "/gentle:profiles publish x" },
     { origin: "an agent", sender: AGENT_SENDER, text: "\r\n  /GENTLE:background-subagents off" },
     { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:review-session-permission revoke" },
+    { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:mode default" },
+    { origin: "the server", sender: SERVER_SENDER, text: "/gentle:mode default\nsuper-yolo" },
+    { origin: "the server", sender: SERVER_SENDER, text: "  /GENTLE:Mode default\nyolo" },
   ])("refuses $text sent by $origin", ({ sender, text }) =>
     Effect.gen(function* () {
       const { fake, start } = yield* openGatedTurn(text, sender);
@@ -2417,6 +2422,9 @@ describe("PiAdapterV2", () => {
     { origin: "a person", sender: {}, text: "/gentle:dev-binary off" },
     { origin: "a person", sender: {}, text: "/gentle:telemetry disable" },
     { origin: "a person", sender: {}, text: "/gentle:profiles publish x" },
+    { origin: "a person", sender: {}, text: "/gentle:mode default" },
+    { origin: "a mobile person", sender: MOBILE_SENDER, text: "/gentle:mode default" },
+    { origin: "the server", sender: SERVER_SENDER, text: "Which mode?\n/gentle:mode default" },
     { origin: "an agent", sender: AGENT_SENDER, text: "/compact-notes" },
     { origin: "another thread", sender: PEER_SENDER, text: "Hello pi" },
     { origin: "a scheduled task", sender: SCHEDULED_SENDER, text: "Explain /gentle:mode" },
