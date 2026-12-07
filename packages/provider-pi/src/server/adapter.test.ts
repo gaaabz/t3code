@@ -6399,6 +6399,7 @@ describe("PiAdapterV2", () => {
     toolName: "ask_user_question" | "ask_user_choice",
     args: unknown,
     select: { readonly title: string; readonly options: ReadonlyArray<string> },
+    earlierArgs?: unknown,
   ) {
     const fake = yield* makeFakePi;
     const { runtime, takeEvent } = yield* openRuntime(fake);
@@ -6409,6 +6410,14 @@ describe("PiAdapterV2", () => {
     });
     yield* startTurn(runtime, providerThread);
     yield* fake.takeRequest("prompt");
+    if (earlierArgs !== undefined) {
+      yield* fake.emit({
+        type: "tool_execution_start",
+        toolCallId: "ask-call-earlier",
+        toolName,
+        args: earlierArgs,
+      });
+    }
     yield* fake.emit({ type: "tool_execution_start", toolCallId: "ask-call", toolName, args });
     yield* fake.emit({ type: "extension_ui_request", id: "ui-ask", method: "select", ...select });
     const event = yield* takeEvent(
@@ -6556,6 +6565,70 @@ describe("PiAdapterV2", () => {
         ["Ship it", "Hold the release"],
       );
       assert.equal(yield* answer(question.options[0]!.value!), "Yes");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("describes a repeated gentle-pi question from its latest tool call", () =>
+    Effect.gen(function* () {
+      const args = gentleChoiceArgs(false);
+      const { question } = yield* askGentleDialog(
+        "ask_user_choice",
+        args,
+        { title: "Deploy now?", options: ["Yes", "No"] },
+        { ...args, options: args.options.map((option) => ({ ...option, description: "Stale" })) },
+      );
+      assert.deepEqual(
+        question.options.map(({ description }) => description),
+        ["Ship it", "Hold the release"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("cancels a gentle-pi question answered with blank free text", () =>
+    Effect.gen(function* () {
+      const { answer } = yield* askGentleDialog(
+        "ask_user_question",
+        gentleQuestionArgs(false),
+        gentleQuestionDialog,
+      );
+      assert.isUndefined(yield* answer("   "));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps gentle-pi todo step ids unique when a task has no id", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "todo-call",
+        toolName: "todo",
+        result: {
+          details: {
+            gentleTodo: {
+              tasks: [
+                { id: 2, title: "Numbered", status: "done" },
+                { title: "Unnumbered", status: "pending" },
+              ],
+            },
+          },
+        },
+        isError: false,
+      });
+      const event = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "todo_list",
+      );
+      if (event.type !== "turn_item.updated" || event.turnItem.type !== "todo_list") {
+        return assert.fail("expected a todo list");
+      }
+      assert.equal(new Set(event.turnItem.steps.map(({ id }) => id)).size, 2);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

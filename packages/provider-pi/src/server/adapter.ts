@@ -1596,7 +1596,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             ? []
             : [
                 {
-                  id: `${nativeItemId}:${recordNumber(task, "id") ?? index + 1}`,
+                  id: `${nativeItemId}:${recordNumber(task, "id") ?? `index-${index}`}`,
                   text: recordString(task, "title")?.trim() || `Todo ${index + 1}`,
                   status:
                     status === "done"
@@ -4184,6 +4184,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 ],
               });
               response = { value: route.sentinel };
+            } else if (
+              route !== undefined &&
+              typeof response["value"] === "string" &&
+              response["value"].trim().length === 0
+            ) {
+              response = { cancelled: true };
             }
             yield* connection.send({
               type: "extension_ui_response",
@@ -5310,7 +5316,7 @@ function piGentleAskQuestion(
   | undefined {
   const lines = event["options"];
   if (!Array.isArray(lines)) return undefined;
-  for (const args of toolArgs.values()) {
+  for (const args of Array.from(toolArgs.values()).toReversed()) {
     const questions = recordField(args, "questions");
     const isChoice = !Array.isArray(questions);
     const sentinel = isChoice ? "Type your answer" : "Type something.";
