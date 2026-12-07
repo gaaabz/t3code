@@ -11,6 +11,8 @@ import {
   type ChatAttachment,
   type ModelSelection,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2PlanStep,
+  type PlanId,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderRef,
@@ -386,6 +388,7 @@ interface ActivePiTurn {
   readonly startedAt: DateTime.Utc;
   readonly itemOrdinals: Map<string, number>;
   nextItemOrdinal: number;
+  todoPlanId: PlanId | null;
   messageOrdinal: number;
   readonly streamItems: Map<string, PiStreamItemState>;
   readonly toolArgs: Map<string, unknown>;
@@ -1559,7 +1562,76 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           yield* emitSubagentTasks(turn, toolCallId, resultRecord, completed);
         } else if (toolName === "subagent_run") {
           yield* emitGentleAgentTask(turn, toolCallId, args, resultRecord, completed);
+        } else if (toolName === "todo" && completed && !isError) {
+          yield* emitGentleTodo(turn, resultRecord, startedAt, emittedAt);
         }
+      });
+
+      const emitGentleTodo = Effect.fnUntraced(function* (
+        turn: ActivePiTurn,
+        resultRecord: unknown,
+        startedAt: DateTime.Utc,
+        updatedAt: DateTime.Utc,
+      ) {
+        const details = recordField(resultRecord, "details");
+        const tasks = recordField(recordField(details, "gentleTodo"), "tasks");
+        if (!Array.isArray(tasks) || recordField(details, "error") !== undefined) return;
+        const nativeItemId = `todo:${turn.providerTurn.id}`;
+        // Plan steps have no dropped status, and a dropped task is not outstanding work.
+        const steps = tasks.flatMap((task, index): ReadonlyArray<OrchestrationV2PlanStep> => {
+          const status = recordString(task, "status");
+          return status === "dropped"
+            ? []
+            : [
+                {
+                  id: `${nativeItemId}:${recordNumber(task, "id") ?? index + 1}`,
+                  text: recordString(task, "title")?.trim() || `Todo ${index + 1}`,
+                  status:
+                    status === "done"
+                      ? "completed"
+                      : status === "in_progress"
+                        ? "running"
+                        : "pending",
+                },
+              ];
+        });
+        if (steps.length === 0 && turn.todoPlanId === null) return;
+        const planId = (turn.todoPlanId ??= yield* idAllocator.allocate.plan({
+          threadId: turn.turnInput.threadId,
+          runId: turn.turnInput.runId,
+          driver: PI_PROVIDER,
+        }));
+        const completed = steps.every((step) => step.status === "completed");
+        const status = completed ? "completed" : "running";
+        const completedAt = completed ? updatedAt : null;
+        const base = baseItemFields(turn, nativeItemId, startedAt, updatedAt);
+        yield* emitItemNode(turn, nativeItemId, "todo_list", status, startedAt, completedAt);
+        yield* emit({
+          type: "plan.updated",
+          driver: PI_PROVIDER,
+          plan: {
+            id: planId,
+            threadId: base.threadId,
+            runId: base.runId,
+            nodeId: base.nodeId,
+            status: completed ? "completed" : "active",
+            kind: "todo_list",
+            steps,
+          },
+        });
+        yield* emit({
+          type: "turn_item.updated",
+          driver: PI_PROVIDER,
+          turnItem: {
+            ...base,
+            status,
+            completedAt,
+            title: "Todo list",
+            type: "todo_list",
+            planId,
+            steps,
+          },
+        });
       });
 
       const emitSubagentTasks = Effect.fnUntraced(function* (
@@ -3802,6 +3874,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               startedAt,
               itemOrdinals: new Map(),
               nextItemOrdinal: turnInput.providerTurnOrdinal * 100 + 1,
+              todoPlanId: null,
               messageOrdinal: 0,
               streamItems: new Map(),
               toolArgs: new Map(),
