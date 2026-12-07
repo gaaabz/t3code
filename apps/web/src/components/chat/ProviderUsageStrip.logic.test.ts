@@ -12,6 +12,7 @@ function provider(
     instanceId,
     driver: instanceId,
     enabled,
+    auth: { status: "authenticated" },
     usageLimits: { checkedAt: "2026-10-31T00:00:00.000Z", windows },
   } as unknown as ServerProvider;
 }
