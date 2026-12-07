@@ -331,6 +331,18 @@ function piToolOutput(result: unknown, toolName: string): unknown {
   };
 }
 
+const PI_PERSON_ONLY_COMMAND = /^\/gentle:(?:mode|yolo|desktop)(?![\w-])/iu;
+const PI_PERSON_ONLY_REFUSAL =
+  "/gentle:mode, /gentle:yolo and /gentle:desktop can only be sent by a person typing in this thread";
+
+function isRefusedPiCommand(message: ProviderAdapter.ProviderAdapterV2TurnMessage): boolean {
+  const sentByPerson =
+    message.createdBy === "user" &&
+    message.scheduledTaskId === undefined &&
+    message.senderThreadId === undefined;
+  return !sentByPerson && PI_PERSON_ONLY_COMMAND.test(message.text.trim());
+}
+
 function providerRef(
   nativeId: string,
   strength: "strong" | "weak" = "strong",
@@ -3824,6 +3836,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (!isLiveSessionOf(state, turnInput.providerThread.nativeThreadRef?.nativeId)) {
               return yield* protocolError("Pi turn requested for a different native session");
             }
+            if (isRefusedPiCommand(turnInput.message)) {
+              return yield* protocolError(PI_PERSON_ONLY_REFUSAL);
+            }
             // Fork adoption uses the orchestrator-allocated row; preserve that identity in later updates.
             const continuation =
               turnInput.message.createdBy === "agent" &&
@@ -4015,6 +4030,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const turn = threadState?.activeTurn ?? null;
             if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
               return yield* protocolError(`Pi turn ${steerInput.providerTurnId} is not active`);
+            }
+            if (isRefusedPiCommand(steerInput.message)) {
+              return yield* protocolError(PI_PERSON_ONLY_REFUSAL);
             }
             const compactCommand = parsePiCompactCommand(steerInput.message.text);
             const payload =
