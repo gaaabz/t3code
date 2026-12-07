@@ -6261,6 +6261,170 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  const askGentleDialog = Effect.fnUntraced(function* (
+    toolName: "ask_user_question" | "ask_user_choice",
+    args: unknown,
+    select: { readonly title: string; readonly options: ReadonlyArray<string> },
+  ) {
+    const fake = yield* makeFakePi;
+    const { runtime, takeEvent } = yield* openRuntime(fake);
+    const providerThread = yield* runtime.ensureThread({
+      threadId: THREAD_ID,
+      modelSelection: modelSelection("default"),
+      runtimePolicy,
+    });
+    yield* startTurn(runtime, providerThread);
+    yield* fake.takeRequest("prompt");
+    yield* fake.emit({ type: "tool_execution_start", toolCallId: "ask-call", toolName, args });
+    yield* fake.emit({ type: "extension_ui_request", id: "ui-ask", method: "select", ...select });
+    const event = yield* takeEvent(
+      (event) => event.type === "turn_item.updated" && event.turnItem.type === "user_input_request",
+    );
+    if (event.type !== "turn_item.updated" || event.turnItem.type !== "user_input_request") {
+      return assert.fail("expected a user input request");
+    }
+    const { requestId } = event.turnItem;
+    const question = decodeUserInputQuestions(event.turnItem.questions)[0]!;
+    const answer = Effect.fnUntraced(function* (value: string) {
+      yield* runtime.respondToRuntimeRequest({ requestId, answers: { [question.id]: value } });
+      return (yield* fake.takeRequest("extension_ui_response"))["value"];
+    });
+    const followUp = Effect.fnUntraced(function* (title: string) {
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "ui-custom",
+        method: "input",
+        title,
+        placeholder: "Type your answer",
+      });
+      return (yield* fake.takeRequest("extension_ui_response"))["value"];
+    });
+    return { question, answer, followUp };
+  });
+
+  const gentleQuestionArgs = (multiSelect: boolean) => ({
+    questions: [
+      {
+        header: "Storage",
+        question: "Which database?",
+        multiSelect,
+        options: [
+          { label: "Postgres", description: "Server database" },
+          { label: "SQLite", description: "Single file" },
+        ],
+      },
+    ],
+  });
+  const gentleQuestionDialog = {
+    title: "Storage: Which database?",
+    options: ["Postgres", "SQLite", "Type something."],
+  };
+  const gentleChoiceArgs = (allowCustomResponse: boolean) => ({
+    question: "Deploy now?",
+    allowCustomResponse,
+    options: [
+      { label: "Yes", description: "Ship it", value: "deploy-yes" },
+      { label: "No", description: "Hold the release", value: "deploy-no" },
+    ],
+  });
+
+  const shownQuestion = (question: OrchestrationV2UserInputQuestion) => ({
+    header: question.header,
+    question: question.question,
+    options: question.options.map(({ label, description }) => ({ label, description })),
+  });
+
+  it.effect("rebuilds a gentle-pi ask_user_question select from its arguments", () =>
+    Effect.gen(function* () {
+      const { question, answer } = yield* askGentleDialog(
+        "ask_user_question",
+        gentleQuestionArgs(false),
+        gentleQuestionDialog,
+      );
+      assert.deepEqual(shownQuestion(question), {
+        header: "Storage",
+        question: "Which database?",
+        options: [
+          { label: "Postgres", description: "Server database" },
+          { label: "SQLite", description: "Single file" },
+        ],
+      });
+      assert.equal(yield* answer(question.options[1]!.value!), "SQLite");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("answers gentle-pi ask_user_question custom text through its follow-up input", () =>
+    Effect.gen(function* () {
+      const { answer, followUp } = yield* askGentleDialog(
+        "ask_user_question",
+        gentleQuestionArgs(false),
+        gentleQuestionDialog,
+      );
+      assert.equal(yield* answer("DuckDB"), "Type something.");
+      assert.equal(yield* followUp("Storage: Which database?"), "DuckDB");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("rebuilds a gentle-pi multi-select round with its toggle state", () =>
+    Effect.gen(function* () {
+      const { question, answer } = yield* askGentleDialog(
+        "ask_user_question",
+        gentleQuestionArgs(true),
+        {
+          title: "Storage: Which database?",
+          options: ["[x] Postgres", "[ ] SQLite", "Done", "Type something."],
+        },
+      );
+      assert.deepEqual(shownQuestion(question), {
+        header: "Storage",
+        question: "Which database?",
+        options: [
+          { label: "[x] Postgres", description: "Server database" },
+          { label: "[ ] SQLite", description: "Single file" },
+          { label: "Done", description: "Done" },
+        ],
+      });
+      assert.equal(yield* answer(question.options[2]!.value!), "Done");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("answers gentle-pi ask_user_choice free text through its follow-up input", () =>
+    Effect.gen(function* () {
+      const { question, answer, followUp } = yield* askGentleDialog(
+        "ask_user_choice",
+        gentleChoiceArgs(true),
+        { title: "Deploy now?", options: ["Yes", "No", "Type your answer"] },
+      );
+      assert.deepEqual(shownQuestion(question), {
+        header: "Question",
+        question: "Deploy now?",
+        options: [
+          { label: "Yes", description: "Ship it" },
+          { label: "No", description: "Hold the release" },
+        ],
+      });
+      assert.notStrictEqual(question.allowCustomAnswer, false);
+      assert.equal(yield* answer("After the freeze"), "Type your answer");
+      assert.equal(yield* followUp("Deploy now?"), "After the freeze");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("closes custom answers for a gentle-pi ask_user_choice that disallows them", () =>
+    Effect.gen(function* () {
+      const { question, answer } = yield* askGentleDialog(
+        "ask_user_choice",
+        gentleChoiceArgs(false),
+        { title: "Deploy now?", options: ["Yes", "No"] },
+      );
+      assert.equal(question.allowCustomAnswer, false);
+      assert.deepEqual(
+        question.options.map(({ description }) => description),
+        ["Ship it", "Hold the release"],
+      );
+      assert.equal(yield* answer(question.options[0]!.value!), "Yes");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect.each(["Which database?\n1. Postgres\n2. Type something.\nType your answer:", "   "])(
     "asks an input dialog's title when its placeholder is blank, with title '%s'",
     (title) =>
