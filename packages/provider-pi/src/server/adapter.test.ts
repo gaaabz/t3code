@@ -4428,6 +4428,277 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("projects a gentle-agents task's widget conversation into its child thread", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_start",
+        toolCallId: "call_bg",
+        toolName: "subagent_run",
+        args: { task: "audit the auth flow", agent: "scout" },
+      });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_bg",
+        toolName: "subagent_run",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Started scout in the background as task task-9." }],
+          details: {
+            gentleAgents: {
+              taskId: "task-9",
+              agent: "scout",
+              label: null,
+              status: "running",
+              mode: "background",
+              lastStep: "reading the adapter",
+              model: "anthropic/claude-haiku-5-5",
+            },
+          },
+        },
+      });
+      const created = yield* takeEvent((event) => event.type === "app_thread.created");
+      const childThreadId = created.type === "app_thread.created" ? created.appThread.id : null;
+      const prompt = yield* takeEvent(
+        (event) => event.type === "message.updated" && event.message.threadId === childThreadId,
+      );
+      assert.isTrue(
+        prompt.type === "message.updated" &&
+          prompt.message.role === "user" &&
+          prompt.message.text === "audit the auth flow" &&
+          prompt.message.senderThreadId === THREAD_ID,
+      );
+      yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "user_message" &&
+          event.turnItem.threadId === childThreadId,
+      );
+      const widget = (items: unknown) =>
+        fake.emit({
+          type: "extension_ui_request",
+          id: "gentle-widget",
+          method: "setWidget",
+          widgetKey: "gentle-agents",
+          widgetLines: [
+            JSON.stringify({
+              schema: "gentle-agents.activity/v1",
+              summary: "tasks",
+              tasks: [
+                {
+                  summary: {
+                    id: "task-9",
+                    agent: "scout",
+                    label: "",
+                    prompt: "audit the auth flow",
+                    status: "running",
+                    lastStep: "reading the adapter",
+                    error: null,
+                  },
+                  thread: { version: 1, dropped: 0, items },
+                },
+              ],
+            }),
+          ],
+        });
+      const projected = Effect.fnUntraced(function* (items: unknown) {
+        yield* widget(items);
+        yield* fake.emit({
+          type: "tool_execution_end",
+          toolCallId: "marker",
+          toolName: "marker",
+          result: { content: [{ type: "text", text: "after" }] },
+        });
+        const seen: Array<{
+          readonly id: string;
+          readonly type: string;
+          readonly text: string;
+          readonly status: string;
+        }> = [];
+        const messages: Array<string> = [];
+        while (true) {
+          const event = yield* takeEvent(
+            (event) =>
+              (event.type === "message.updated" && event.message.threadId === childThreadId) ||
+              (event.type === "turn_item.updated" &&
+                (event.turnItem.threadId === childThreadId ||
+                  (event.turnItem.type === "dynamic_tool" &&
+                    event.turnItem.toolName === "marker"))),
+          );
+          if (event.type === "message.updated") messages.push(event.message.text);
+          if (event.type !== "turn_item.updated") continue;
+          if (event.turnItem.threadId !== childThreadId) break;
+          const item = event.turnItem;
+          seen.push({
+            id: item.id,
+            type: item.type,
+            status: item.status,
+            text:
+              item.type === "dynamic_tool"
+                ? `${item.toolName}:${JSON.stringify(item.input)}:${String(item.output ?? "")}`
+                : item.type === "system_notice"
+                  ? item.message
+                  : item.type === "assistant_message" || item.type === "reasoning"
+                    ? item.text
+                    : "",
+          });
+        }
+        return { seen, messages };
+      });
+      const items = [
+        { kind: "text", text: "scanning auth" },
+        { kind: "thinking", text: "check tokens" },
+        {
+          kind: "tool",
+          name: "read",
+          args: '{"path":"auth.ts"}',
+          running: true,
+          isError: false,
+          output: "",
+        },
+        { kind: "note", text: "waiting for input" },
+      ];
+      const first = yield* projected(items);
+      assert.deepEqual(
+        first.seen.map(({ type, status, text }) => ({ type, status, text })),
+        [
+          { type: "assistant_message", status: "completed", text: "scanning auth" },
+          { type: "reasoning", status: "completed", text: "check tokens" },
+          { type: "dynamic_tool", status: "running", text: 'read:{"path":"auth.ts"}:' },
+          { type: "system_notice", status: "completed", text: "waiting for input" },
+        ],
+      );
+      assert.deepEqual(first.messages, ["scanning auth"]);
+
+      const repeated = yield* projected(items);
+      assert.deepEqual(repeated, { seen: [], messages: [] });
+
+      const advanced = yield* projected([
+        { kind: "text", text: "scanning auth, done" },
+        items[1],
+        {
+          kind: "tool",
+          name: "read",
+          args: '{"path":"auth.ts"}',
+          running: false,
+          isError: true,
+          output: "ENOENT",
+        },
+        items[3],
+      ]);
+      assert.deepEqual(
+        advanced.seen.map(({ id, type, status, text }) => ({ id, type, status, text })),
+        [
+          {
+            id: first.seen[0]!.id,
+            type: "assistant_message",
+            status: "completed",
+            text: "scanning auth, done",
+          },
+          {
+            id: first.seen[2]!.id,
+            type: "dynamic_tool",
+            status: "failed",
+            text: 'read:{"path":"auth.ts"}:ENOENT',
+          },
+        ],
+      );
+      assert.deepEqual(advanced.messages, ["scanning auth, done"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps the parent turn healthy when a task widget carries unusable thread items", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_bg",
+        toolName: "subagent_run",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Started scout in the background as task task-9." }],
+          details: {
+            gentleAgents: {
+              taskId: "task-9",
+              agent: "scout",
+              status: "running",
+              mode: "background",
+              lastStep: "reading",
+            },
+          },
+        },
+      });
+      const created = yield* takeEvent((event) => event.type === "app_thread.created");
+      const childThreadId = created.type === "app_thread.created" ? created.appThread.id : null;
+      for (const thread of [
+        "not a thread",
+        { items: "not a list" },
+        {
+          items: [
+            null,
+            7,
+            "x",
+            { kind: "unknown" },
+            { kind: "text" },
+            { kind: "tool" },
+            { kind: "text", text: "still works" },
+          ],
+        },
+      ]) {
+        yield* fake.emit({
+          type: "extension_ui_request",
+          id: "gentle-widget",
+          method: "setWidget",
+          widgetKey: "gentle-agents",
+          widgetLines: [
+            JSON.stringify({
+              schema: "gentle-agents.activity/v1",
+              summary: "tasks",
+              tasks: [{ summary: { id: "task-9", agent: "scout", status: "running" }, thread }],
+            }),
+          ],
+        });
+      }
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "marker",
+        toolName: "marker",
+        result: { content: [{ type: "text", text: "after" }] },
+      });
+      const projectedItems: Array<string> = [];
+      while (true) {
+        const event = yield* takeEvent(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            (event.turnItem.threadId === childThreadId ||
+              (event.turnItem.type === "dynamic_tool" && event.turnItem.toolName === "marker")),
+        );
+        if (event.type !== "turn_item.updated") continue;
+        if (event.turnItem.threadId !== childThreadId) break;
+        projectedItems.push(event.turnItem.type);
+      }
+      assert.deepEqual(projectedItems, ["assistant_message"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("reports that a Pi workflow continues after its coordinator fails", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
