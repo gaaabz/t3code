@@ -29,6 +29,8 @@ import {
   type MessageId,
   type ThreadId,
   type OrchestrationV2ProviderTurnTokenUsage,
+  type GentleProfileApplied,
+  type GentleProfileBinding,
 } from "@t3tools/contracts";
 import { PiSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
@@ -42,6 +44,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Fiber from "effect/Fiber";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -52,6 +55,20 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
+import {
+  applyResultFromFrame,
+  bindingResultFromFrame,
+  clearResultFromFrame,
+  encodeGentleDesktopRequest,
+  gentleBindingFromDesktop,
+  listResultFromFrame,
+  GENTLE_PROFILE_UNAVAILABLE_FRAME,
+  parseGentleDesktopWidget,
+  PI_GENTLE_DESKTOP_COMMAND,
+  PI_GENTLE_DESKTOP_WIDGET,
+  type GentleDesktopResponse,
+} from "./gentleProfiles.ts";
 import {
   parsePiCompactCommand,
   parsePiDiscoveredCommands,
@@ -109,6 +126,8 @@ const PI_INHERIT_MODEL_SLUG = "default";
 
 const STREAM_FLUSH_MS = 50;
 const PI_REQUEST_TIMEOUT_MS = 15_000;
+const PI_GENTLE_PROFILE_TIMEOUT_MS = 60_000;
+const PI_GENTLE_PROFILE_REPLY_GRACE_MS = 5_000;
 const PI_SUBAGENT_ASYNC_PREFIX = "PI_SUBAGENT_ASYNC_JSON:";
 const PI_GENTLE_AGENTS_WIDGET = "gentle-agents";
 // gentle-pi publishes one JSON line per widget snapshot; every line carries this schema.
@@ -2796,7 +2815,91 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         yield* connection.terminate;
       });
 
+      const gentleProfileChanges =
+        yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterV2GentleProfileChange>();
+      const gentleProfileReplies = new Map<string, Deferred.Deferred<GentleDesktopResponse>>();
+
+      const callGentleDesktop = Effect.fnUntraced(function* (
+        method: string,
+        params: Record<string, unknown>,
+      ) {
+        // An unregistered slash command would run as a prompt and reach the model.
+        const commands = yield* request({ type: "get_commands" }).pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (
+          !parsePiDiscoveredCommands(commands).slashCommands.some(
+            (command) => command.name === PI_GENTLE_DESKTOP_COMMAND,
+          )
+        ) {
+          return GENTLE_PROFILE_UNAVAILABLE_FRAME;
+        }
+        const requestId = yield* randomUuidV4;
+        const reply = yield* Deferred.make<GentleDesktopResponse>();
+        gentleProfileReplies.set(requestId, reply);
+        return yield* request(
+          { type: "prompt", message: encodeGentleDesktopRequest(requestId, method, params) },
+          PI_GENTLE_PROFILE_TIMEOUT_MS,
+        ).pipe(
+          Effect.andThen(
+            Deferred.await(reply).pipe(
+              Effect.timeoutOption(Duration.millis(PI_GENTLE_PROFILE_REPLY_GRACE_MS)),
+            ),
+          ),
+          Effect.map(Option.getOrElse(() => GENTLE_PROFILE_UNAVAILABLE_FRAME)),
+          Effect.orElseSucceed(() => GENTLE_PROFILE_UNAVAILABLE_FRAME),
+          Effect.ensuring(Effect.sync(() => gentleProfileReplies.delete(requestId))),
+        );
+      });
+
+      const publishGentleBinding = (
+        binding: GentleProfileBinding,
+        applied?: GentleProfileApplied,
+      ) =>
+        PubSub.publish(gentleProfileChanges, {
+          threadId: threadState?.providerThread.appThreadId ?? input.threadId,
+          binding,
+          ...(applied === undefined ? {} : { applied }),
+        });
+
+      const refreshGentleBinding = (applied: GentleProfileApplied) =>
+        callGentleDesktop("get_profile_binding", {}).pipe(
+          Effect.map(bindingResultFromFrame),
+          Effect.flatMap((result) =>
+            result.status === "ok" ? publishGentleBinding(result.binding, applied) : Effect.void,
+          ),
+        );
+
+      const handleGentleDesktopWidget = Effect.fnUntraced(function* (event: PiRpcRecord) {
+        const frame = parseGentleDesktopWidget(recordField(event, "widgetLines"));
+        if (frame === undefined) return;
+        if (frame.kind === "response") {
+          const waiting = gentleProfileReplies.get(frame.requestId);
+          if (waiting !== undefined) yield* Deferred.succeed(waiting, frame);
+          return;
+        }
+        if (frame.event === "profile_binding_changed") {
+          const binding = gentleBindingFromDesktop(frame.data);
+          if (binding !== undefined) yield* publishGentleBinding(binding);
+          return;
+        }
+        if (frame.event === "profile_applied") {
+          const profileName = recordString(frame.data, "profile");
+          const mode = recordString(frame.data, "mode");
+          if (profileName === undefined || (mode !== "default" && mode !== "session")) return;
+          yield* refreshGentleBinding({ profileName, mode }).pipe(Effect.forkIn(scope));
+        }
+      });
+
       const handleSessionEvent = Effect.fnUntraced(function* (event: PiRpcRecord) {
+        if (
+          event["type"] === "extension_ui_request" &&
+          event["method"] === "setWidget" &&
+          event["widgetKey"] === PI_GENTLE_DESKTOP_WIDGET
+        ) {
+          yield* handleGentleDesktopWidget(event);
+          return;
+        }
         if (event["type"] === "t3.extension_status_reset") {
           const reset = extensionStatusReset;
           if (reset !== null && event["reset"] === reset) {
@@ -3968,6 +4071,26 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         idleTimeoutMs: PI_IDLE_CACHE_WARMING_MS,
         events: Stream.fromQueue(events),
         backgroundTasksEndWithProcess: true,
+        gentleProfile: {
+          apply: (applyInput) =>
+            callGentleDesktop("apply_profile", {
+              profile: applyInput.profileName,
+              mode: applyInput.mode,
+              ...(applyInput.confirmation === undefined
+                ? {}
+                : { confirmation: applyInput.confirmation }),
+            }).pipe(Effect.map(applyResultFromFrame)),
+          getBinding: Effect.suspend(() => callGentleDesktop("get_profile_binding", {})).pipe(
+            Effect.map(bindingResultFromFrame),
+          ),
+          clear: Effect.suspend(() => callGentleDesktop("clear_profile_binding", {})).pipe(
+            Effect.map(clearResultFromFrame),
+          ),
+          listProfiles: Effect.suspend(() =>
+            callGentleDesktop("get_config", { store: "profiles" }),
+          ).pipe(Effect.map(listResultFromFrame)),
+          changes: Stream.fromPubSub(gentleProfileChanges),
+        },
         // An async pi-subagents run dies with the Pi process, so the session stays loaded for it.
         hasPendingBackgroundWork: Effect.sync(() => pendingWake !== null || piAsyncRuns.size > 0),
         hasPendingBackgroundWorkForThread: (providerThread, probe) =>

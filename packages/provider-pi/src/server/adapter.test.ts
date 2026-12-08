@@ -735,6 +735,18 @@ const AGENT_SENDER = { createdBy: "agent", creationSource: "mcp" } as const;
 const SCHEDULED_SENDER = { scheduledTaskId: "scheduled-task:pi" as never };
 const PEER_SENDER = { senderThreadId: ThreadId.make("thread-pi-peer") };
 const SERVER_SENDER = { creationSource: "server" } as const;
+const GENTLE_LIST_PROFILES_TEXT = `/gentle:desktop ${JSON.stringify({
+  schema: "gentle-shell.desktop-rpc/v1",
+  requestId: "agent-2",
+  method: "get_config",
+  params: { store: "profiles" },
+})}`;
+const GENTLE_APPLY_PROFILE_TEXT = `/gentle:desktop ${JSON.stringify({
+  schema: "gentle-shell.desktop-rpc/v1",
+  requestId: "agent-1",
+  method: "apply_profile",
+  params: { profile: "fast", mode: "default" },
+})}`;
 const MOBILE_SENDER = { creationSource: "mobile" } as const;
 
 describe("PiAdapterV2", () => {
@@ -1673,6 +1685,12 @@ describe("PiAdapterV2", () => {
     { origin: "an agent", sender: AGENT_SENDER, text: "/gentle:mode default" },
     { origin: "the server", sender: SERVER_SENDER, text: "/gentle:mode default\nsuper-yolo" },
     { origin: "the server", sender: SERVER_SENDER, text: "  /GENTLE:Mode default\nyolo" },
+    { origin: "an agent", sender: AGENT_SENDER, text: GENTLE_APPLY_PROFILE_TEXT },
+    { origin: "a scheduled task", sender: SCHEDULED_SENDER, text: GENTLE_APPLY_PROFILE_TEXT },
+    { origin: "another thread", sender: PEER_SENDER, text: GENTLE_APPLY_PROFILE_TEXT },
+    { origin: "the server", sender: SERVER_SENDER, text: GENTLE_APPLY_PROFILE_TEXT },
+    { origin: "an agent", sender: AGENT_SENDER, text: GENTLE_LIST_PROFILES_TEXT },
+    { origin: "a scheduled task", sender: SCHEDULED_SENDER, text: GENTLE_LIST_PROFILES_TEXT },
   ])("refuses $text sent by $origin", ({ sender, text }) =>
     Effect.gen(function* () {
       const { fake, start } = yield* openGatedTurn(text, sender);
@@ -1900,6 +1918,283 @@ describe("PiAdapterV2", () => {
           [`/${PI_T3_RELOAD_COMMAND}`],
         );
       }
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  const GENTLE_DESKTOP_SCHEMA = "gentle-shell.desktop-rpc/v1";
+  type GentleDesktopReply =
+    | { readonly ok: true; readonly data: Record<string, unknown> }
+    | { readonly ok: false; readonly code: string }
+    | "silent";
+
+  const openGentleProfile = Effect.fnUntraced(function* (
+    reply: (method: string, params: Record<string, unknown>) => GentleDesktopReply,
+    commands: ReadonlyArray<string> = ["gentle:desktop"],
+  ) {
+    let target: FakePi | undefined;
+    const widget = (frame: Record<string, unknown>) =>
+      target!.emit({
+        type: "extension_ui_request",
+        id: `widget:${JSON.stringify(frame).length}`,
+        method: "setWidget",
+        widgetKey: "gentle-desktop-rpc",
+        widgetLines: [JSON.stringify({ schema: GENTLE_DESKTOP_SCHEMA, ...frame })],
+      });
+    const fake = yield* makeFakePiWithResponses((request, response) =>
+      Effect.gen(function* () {
+        const message = request["type"] === "prompt" ? String(request["message"]) : "";
+        if (!message.startsWith("/gentle:desktop ")) return response;
+        const rpc = JSON.parse(message.slice("/gentle:desktop ".length)) as {
+          requestId: string;
+          method: string;
+          params: Record<string, unknown>;
+        };
+        const answer = reply(rpc.method, rpc.params);
+        if (answer === "silent") return response;
+        yield* widget(
+          answer.ok
+            ? { kind: "response", requestId: rpc.requestId, ok: true, data: answer.data }
+            : {
+                kind: "response",
+                requestId: rpc.requestId,
+                ok: false,
+                error: { code: answer.code, message: `gentle-pi said ${answer.code}` },
+              },
+        );
+        return response;
+      }),
+    );
+    target = fake;
+    fake.setExtensionCommands(commands);
+    const opened = yield* openRuntime(fake);
+    yield* opened.runtime.ensureThread({
+      threadId: THREAD_ID,
+      modelSelection: modelSelection("default"),
+      runtimePolicy,
+    });
+    const changes = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2GentleProfileChange>();
+    yield* opened.runtime.gentleProfile!.changes.pipe(
+      Stream.runForEach((change) => Queue.offer(changes, change)),
+      Effect.forkScoped,
+    );
+    const gentleRequests = () =>
+      fake
+        .allRequests()
+        .filter(
+          (request) =>
+            request["type"] === "prompt" &&
+            String(request["message"]).startsWith("/gentle:desktop "),
+        )
+        .map((request) => {
+          const rpc = JSON.parse(String(request["message"]).slice("/gentle:desktop ".length)) as {
+            method: string;
+            params: Record<string, unknown>;
+          };
+          return { method: rpc.method, params: rpc.params };
+        });
+    return { fake, widget, changes, gentleRequests, gentleProfile: opened.runtime.gentleProfile! };
+  });
+
+  it.effect("applies a profile through gentle-pi and reports the binding it left", () =>
+    Effect.gen(function* () {
+      const { fake, widget, changes, gentleRequests, gentleProfile } = yield* openGentleProfile(
+        (method) =>
+          method === "apply_profile"
+            ? {
+                ok: true,
+                data: {
+                  profile: "fast",
+                  mode: "session",
+                  status: "applied",
+                  notes: [{ level: "info", text: "bound" }],
+                },
+              }
+            : { ok: true, data: { kind: "explicit", profile: "fast", origin: "session" } },
+      );
+      const result = yield* gentleProfile.apply({ profileName: "fast", mode: "session" });
+      assert.deepEqual(result, {
+        status: "applied",
+        profileName: "fast",
+        mode: "session",
+        notes: [{ level: "info", text: "bound" }],
+      });
+      assert.deepEqual(gentleRequests(), [
+        { method: "apply_profile", params: { profile: "fast", mode: "session" } },
+      ]);
+      yield* widget({
+        kind: "event",
+        seq: 1,
+        event: "profile_applied",
+        data: { profile: "fast", mode: "session", source: "desktop" },
+      });
+      assert.deepEqual(yield* Queue.take(changes), {
+        threadId: THREAD_ID,
+        binding: { state: "bound", profileName: "fast" },
+        applied: { profileName: "fast", mode: "session" },
+      });
+      assert.deepEqual(
+        gentleRequests().map((request) => request.method),
+        ["apply_profile", "get_profile_binding"],
+      );
+      assert.isUndefined(
+        fake.allRequests().find((request) => request["streamingBehavior"] !== undefined),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("relays a confirmation gentle-pi requests and sends the token back unchanged", () =>
+    Effect.gen(function* () {
+      const { gentleRequests, gentleProfile } = yield* openGentleProfile((method, params) =>
+        method === "apply_profile" && params["confirmation"] === undefined
+          ? {
+              ok: true,
+              data: {
+                profile: "fast",
+                mode: "default",
+                status: "confirmation_required",
+                confirmation: { title: "Make default?", message: "Routes change", token: "tok-1" },
+              },
+            }
+          : {
+              ok: true,
+              data: { profile: "fast", mode: "default", status: "applied", notes: [] },
+            },
+      );
+      const first = yield* gentleProfile.apply({ profileName: "fast", mode: "default" });
+      assert.deepEqual(first, {
+        status: "confirmation_required",
+        profileName: "fast",
+        mode: "default",
+        confirmation: { title: "Make default?", message: "Routes change", token: "tok-1" },
+      });
+      assert.lengthOf(gentleRequests(), 1);
+      const second = yield* gentleProfile.apply({
+        profileName: "fast",
+        mode: "default",
+        confirmation: "tok-1",
+      });
+      assert.equal(second.status, "applied");
+      assert.deepEqual(gentleRequests()[1]?.params, {
+        profile: "fast",
+        mode: "default",
+        confirmation: "tok-1",
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    "unknown_profile",
+    "profile_apply_busy",
+    "profiles_unavailable",
+    "invalid_request",
+  ] as const)("surfaces %s from gentle-pi as a typed result", (code) =>
+    Effect.gen(function* () {
+      const { gentleProfile } = yield* openGentleProfile(() => ({ ok: false, code }));
+      const expected = {
+        status: "failed",
+        error: code,
+        message: `gentle-pi said ${code}`,
+      } as const;
+      assert.deepEqual(
+        yield* gentleProfile.apply({ profileName: "nope", mode: "session" }),
+        expected,
+      );
+      assert.deepEqual(yield* gentleProfile.clear, expected);
+      assert.deepEqual(yield* gentleProfile.getBinding, expected);
+      assert.deepEqual(yield* gentleProfile.listProfiles, expected);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("lists the saved profiles and the active one through gentle-pi", () =>
+    Effect.gen(function* () {
+      const { gentleRequests, gentleProfile } = yield* openGentleProfile(() => ({
+        ok: true,
+        data: {
+          store: "profiles",
+          status: "ok",
+          value: { active: "fast", profiles: { fast: {}, deep: {} } },
+        },
+      }));
+      assert.deepEqual(yield* gentleProfile.listProfiles, {
+        status: "ok",
+        profiles: [{ name: "fast" }, { name: "deep" }],
+        activeProfileName: "fast",
+      });
+      assert.deepEqual(gentleRequests(), [{ method: "get_config", params: { store: "profiles" } }]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("reads and clears the session binding through gentle-pi", () =>
+    Effect.gen(function* () {
+      const { gentleRequests, gentleProfile } = yield* openGentleProfile((method) =>
+        method === "get_profile_binding"
+          ? { ok: true, data: { kind: "live", profile: null, origin: null } }
+          : {
+              ok: true,
+              data: {
+                status: "cleared",
+                changed: true,
+                binding: { kind: "live", profile: "current", origin: "global" },
+              },
+            },
+      );
+      assert.deepEqual(yield* gentleProfile.getBinding, {
+        status: "ok",
+        binding: { state: "unbound", profileName: null },
+      });
+      assert.deepEqual(yield* gentleProfile.clear, {
+        status: "cleared",
+        binding: { state: "bound", profileName: "current" },
+      });
+      assert.deepEqual(
+        gentleRequests().map((request) => [request.method, request.params]),
+        [
+          ["get_profile_binding", {}],
+          ["clear_profile_binding", {}],
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("forwards a binding gentle-pi reports on its own", () =>
+    Effect.gen(function* () {
+      const { widget, changes } = yield* openGentleProfile(() => "silent");
+      yield* widget({
+        kind: "event",
+        seq: 1,
+        event: "profile_binding_changed",
+        data: { kind: "explicit", profile: "fast", origin: "session", source: "external" },
+      });
+      assert.deepEqual(yield* Queue.take(changes), {
+        threadId: THREAD_ID,
+        binding: { state: "bound", profileName: "fast" },
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "reports profiles_unavailable without sending a prompt when gentle-pi is not loaded",
+    () =>
+      Effect.gen(function* () {
+        const { fake, gentleProfile } = yield* openGentleProfile(() => "silent", []);
+        const result = yield* gentleProfile.apply({ profileName: "fast", mode: "session" });
+        assert.equal(result.status === "failed" && result.error, "profiles_unavailable");
+        assert.deepEqual(
+          fake.allRequests().filter((request) => request["type"] === "prompt"),
+          [],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("reports profiles_unavailable when gentle-pi never answers", () =>
+    Effect.gen(function* () {
+      const { fake, gentleProfile } = yield* openGentleProfile(() => "silent");
+      fake.deferNextLifecycle("prompt");
+      const pending = yield* Effect.forkChild(gentleProfile.getBinding);
+      yield* fake.takeRequest("prompt");
+      yield* TestClock.adjust(Duration.seconds(60));
+      const result = yield* Fiber.join(pending);
+      assert.equal(result.status === "failed" && result.error, "profiles_unavailable");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
