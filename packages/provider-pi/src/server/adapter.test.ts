@@ -3835,7 +3835,7 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("observes official subagent results without inventing child threads", () =>
+  it.effect("creates a child thread for each official subagent result", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       const { runtime, takeEvent } = yield* openRuntime(fake);
@@ -3870,6 +3870,16 @@ describe("PiAdapterV2", () => {
           },
         },
       });
+      const created = yield* takeEvent((event) => event.type === "app_thread.created");
+      assert.isTrue(
+        created.type === "app_thread.created" &&
+          created.appThread.title === "scout" &&
+          created.appThread.lineage.parentThreadId === THREAD_ID &&
+          created.appThread.lineage.relationshipToParent === "subagent" &&
+          created.appThread.creationSource === "provider" &&
+          created.createOnly === true,
+      );
+      const childThreadId = created.type === "app_thread.created" ? created.appThread.id : null;
       const running = yield* takeEvent(
         (event) => event.type === "subagent.updated" && event.subagent.status === "running",
       );
@@ -3878,7 +3888,7 @@ describe("PiAdapterV2", () => {
           running.subagent.title === "scout" &&
           running.subagent.prompt === "map the repo" &&
           running.subagent.progress === "scanning files" &&
-          running.subagent.childThreadId === null,
+          running.subagent.childThreadId === childThreadId,
       );
 
       yield* fake.emit({
@@ -3911,7 +3921,7 @@ describe("PiAdapterV2", () => {
       assert.isTrue(
         doneCard.type === "subagent.updated" &&
           doneCard.subagent.result === "repo has one file" &&
-          doneCard.subagent.childThreadId === null,
+          doneCard.subagent.childThreadId === childThreadId,
       );
       const subagentItem = yield* takeEvent(
         (event) =>
@@ -3922,8 +3932,81 @@ describe("PiAdapterV2", () => {
       assert.isTrue(
         subagentItem.type === "turn_item.updated" &&
           subagentItem.turnItem.type === "subagent" &&
-          subagentItem.turnItem.childThreadId === null,
+          subagentItem.turnItem.childThreadId === childThreadId,
       );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("reuses one child thread for repeated updates of the same subagent", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const result = (finished: boolean) => ({
+        content: [{ type: "text", text: "scout" }],
+        details: {
+          mode: "single",
+          results: [
+            {
+              agent: "scout",
+              task: "map the repo",
+              exitCode: 0,
+              ...(finished ? { stopReason: "stop", finished: true } : {}),
+              messages: [{ role: "assistant", content: [{ type: "text", text: "notes" }] }],
+            },
+          ],
+        },
+      });
+      yield* fake.emit({
+        type: "tool_execution_update",
+        toolCallId: "call_sub",
+        toolName: "subagent",
+        partialResult: result(false),
+      });
+      yield* fake.emit({
+        type: "tool_execution_update",
+        toolCallId: "call_sub",
+        toolName: "subagent",
+        partialResult: result(false),
+      });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_sub",
+        toolName: "subagent",
+        isError: false,
+        result: result(true),
+      });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "marker",
+        toolName: "marker",
+        result: { content: [{ type: "text", text: "after" }] },
+      });
+      const createdIds: Array<string> = [];
+      const linkedIds: Array<string | null> = [];
+      while (true) {
+        const event = yield* takeEvent(
+          (event) =>
+            event.type === "app_thread.created" ||
+            event.type === "subagent.updated" ||
+            (event.type === "turn_item.updated" &&
+              event.turnItem.type === "dynamic_tool" &&
+              event.turnItem.toolName === "marker"),
+        );
+        if (event.type === "turn_item.updated") break;
+        if (event.type === "app_thread.created") createdIds.push(event.appThread.id);
+        if (event.type === "subagent.updated") linkedIds.push(event.subagent.childThreadId);
+      }
+      assert.lengthOf(createdIds, 1);
+      assert.isAbove(linkedIds.length, 1);
+      assert.deepEqual([...new Set(linkedIds)], createdIds);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -4112,6 +4195,12 @@ describe("PiAdapterV2", () => {
           },
         },
       });
+      const created = yield* takeEvent((event) => event.type === "app_thread.created");
+      assert.isTrue(
+        created.type === "app_thread.created" &&
+          created.appThread.title === "Auth audit" &&
+          created.appThread.lineage.relationshipToParent === "subagent",
+      );
       const done = yield* takeEvent(
         (event) => event.type === "subagent.updated" && event.subagent.status === "completed",
       );
@@ -4121,7 +4210,8 @@ describe("PiAdapterV2", () => {
           done.subagent.prompt === "audit the auth flow" &&
           done.subagent.model === "anthropic/claude-haiku-5-5" &&
           done.subagent.result === "auth flow is fine" &&
-          done.subagent.childThreadId === null,
+          created.type === "app_thread.created" &&
+          done.subagent.childThreadId === created.appThread.id,
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
@@ -4158,6 +4248,8 @@ describe("PiAdapterV2", () => {
           },
         },
       });
+      const created = yield* takeEvent((event) => event.type === "app_thread.created");
+      const childThreadId = created.type === "app_thread.created" ? created.appThread.id : null;
       const running = yield* takeEvent(
         (event) => event.type === "subagent.updated" && event.subagent.status === "running",
       );
@@ -4166,7 +4258,7 @@ describe("PiAdapterV2", () => {
           running.subagent.title === "scout" &&
           running.subagent.progress === "reading the adapter" &&
           running.subagent.result === null &&
-          running.subagent.childThreadId === null,
+          running.subagent.childThreadId === childThreadId,
       );
       const runningId = running.type === "subagent.updated" ? running.subagent.id : null;
       const widget = (tasks: ReadonlyArray<unknown>) =>
@@ -4232,7 +4324,8 @@ describe("PiAdapterV2", () => {
       assert.isTrue(
         done.type === "subagent.updated" &&
           done.subagent.result === null &&
-          done.subagent.progress === undefined,
+          done.subagent.progress === undefined &&
+          done.subagent.childThreadId === childThreadId,
       );
       assert.equal(done.type === "subagent.updated" ? done.subagent.id : null, runningId);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
@@ -4274,6 +4367,9 @@ describe("PiAdapterV2", () => {
         (event) => event.type === "subagent.updated" && event.subagent.status === "running",
       );
       const runningId = running.type === "subagent.updated" ? running.subagent.id : null;
+      const runningChildId =
+        running.type === "subagent.updated" ? running.subagent.childThreadId : null;
+      assert.isNotNull(runningChildId);
       // gentle-pi reports a background task's end as a steer message, not just in the widget.
       const resultMessage = {
         role: "custom",
@@ -4301,10 +4397,13 @@ describe("PiAdapterV2", () => {
         result: { content: [{ type: "text", text: "after" }] },
       });
       const completedIds: Array<string | null> = [];
+      const completedChildIds: Array<string | null> = [];
+      const createdAfter: Array<string> = [];
       const conversation: Array<string> = [];
       while (true) {
         const event = yield* takeEvent(
           (event) =>
+            event.type === "app_thread.created" ||
             event.type === "subagent.updated" ||
             (event.type === "turn_item.updated" &&
               (event.turnItem.type === "user_message" ||
@@ -4318,9 +4417,13 @@ describe("PiAdapterV2", () => {
         if (event.type === "subagent.updated" && event.subagent.status === "completed") {
           assert.isTrue(event.subagent.result === "scout finished: the auth flow is fine");
           completedIds.push(event.subagent.id);
+          completedChildIds.push(event.subagent.childThreadId);
         }
+        if (event.type === "app_thread.created") createdAfter.push(event.appThread.id);
       }
       assert.deepEqual(completedIds, [runningId]);
+      assert.deepEqual(completedChildIds, [runningChildId]);
+      assert.deepEqual(createdAfter, []);
       assert.deepEqual(conversation, []);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );

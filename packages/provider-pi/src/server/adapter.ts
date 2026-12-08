@@ -25,6 +25,7 @@ import {
   type ProviderApprovalDecision,
   type ProviderInstanceId,
   type MessageId,
+  type ThreadId,
   type OrchestrationV2ProviderTurnTokenUsage,
 } from "@t3tools/contracts";
 import { PiSettings } from "../settings.ts";
@@ -68,6 +69,10 @@ import {
   makeProviderRetryTurnItem,
 } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+import {
+  makeSubagentChildThread,
+  subagentThreadTitle,
+} from "@t3tools/provider-core/server/subagentProjection";
 import {
   findReportedPiModel,
   makePiRpcConnection,
@@ -669,6 +674,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       // updates share one record per task id.
       const piGentleAgentTasks = new Map<string, PiGentleAgentTask>();
       const piGentleBackgroundTurns = new Set<OrchestrationV2ProviderTurn["id"]>();
+      const piSubagentThreadIds = new Set<ThreadId>();
       // Pi can settle immediately after dialog response; serialize so terminal cannot overtake request resolution.
       const sessionEventPermit = yield* Semaphore.make(1);
       let threadState: PiThreadState | null = null;
@@ -1635,6 +1641,35 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         });
         const startedAt = turn.toolStartedAt.get(nativeTaskId) ?? emittedAt;
         turn.toolStartedAt.set(nativeTaskId, startedAt);
+        const childThreadId = idAllocator.derive.subagentThread({
+          driver: PI_PROVIDER,
+          nativeThreadId: `${turn.turnInput.providerThread.id}:${nativeTaskId}`,
+        });
+        if (!piSubagentThreadIds.has(childThreadId)) {
+          piSubagentThreadIds.add(childThreadId);
+          yield* emit({
+            type: "app_thread.created",
+            driver: PI_PROVIDER,
+            appThread: makeSubagentChildThread({
+              parentThread: turn.turnInput.appThread,
+              childThreadId,
+              parentNodeId: subagentId,
+              activeProviderThreadId: null,
+              providerInstanceId: options.instanceId,
+              modelSelection: turn.turnInput.modelSelection,
+              title: subagentThreadTitle({
+                parentTitle: turn.turnInput.appThread.title,
+                title: task.agent,
+                prompt: task.task,
+                ordinal: piSubagentThreadIds.size,
+              }),
+              now: emittedAt,
+              createdBy: "agent",
+              creationSource: "provider",
+            }),
+            createOnly: true,
+          });
+        }
         const finished =
           task.status !== "running" && task.status !== "pending" && task.status !== "waiting";
         const progress = task.progress === undefined ? {} : { progress: task.progress };
@@ -1651,7 +1686,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             driver: PI_PROVIDER,
             providerInstanceId: options.instanceId,
             providerThreadId: turn.turnInput.providerThread.id,
-            childThreadId: null,
+            childThreadId,
             nativeTaskRef: providerRef(nativeTaskId),
             prompt: task.task,
             title: task.agent,
@@ -1677,7 +1712,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             origin: "provider_native",
             driver: PI_PROVIDER,
             providerInstanceId: options.instanceId,
-            childThreadId: null,
+            childThreadId,
             prompt: task.task,
             ...progress,
             result: task.result,
