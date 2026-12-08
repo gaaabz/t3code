@@ -1,4 +1,13 @@
-import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
+import type {
+  GentleProfileApplied,
+  GentleProfileApplyInput,
+  GentleProfileApplyResult,
+  GentleProfileBinding,
+  GentleProfileBindingResult,
+  GentleProfileClearResult,
+  GentleProfileListResult,
+  OrchestrationV2HistoricalMessage,
+} from "@t3tools/contracts";
 import {
   type AgentFeedbackMode,
   ChatAttachment,
@@ -779,6 +788,21 @@ export type ProviderAdapterV2SubagentOutcome = {
   readonly result: OrchestrationV2Subagent["result"];
 };
 
+export interface ProviderAdapterV2GentleProfileChange {
+  readonly threadId: ThreadId;
+  readonly binding: GentleProfileBinding;
+  readonly applied?: GentleProfileApplied;
+}
+
+/** Human-initiated client mutations only; never reach these from turn messages, MCP tools, or scheduled tasks. */
+export interface ProviderAdapterV2GentleProfile {
+  readonly apply: (input: GentleProfileApplyInput) => Effect.Effect<GentleProfileApplyResult>;
+  readonly getBinding: Effect.Effect<GentleProfileBindingResult>;
+  readonly clear: Effect.Effect<GentleProfileClearResult>;
+  readonly listProfiles: Effect.Effect<GentleProfileListResult>;
+  readonly changes: Stream.Stream<ProviderAdapterV2GentleProfileChange>;
+}
+
 export interface ProviderAdapterV2SessionRuntime {
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind;
@@ -908,6 +932,8 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly reloadSession?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  /** Absent when the provider has no gentle-ai profile to bind. */
+  readonly gentleProfile?: ProviderAdapterV2GentleProfile;
   /** Absent means non-interactive apps with plain tool rows. */
   readonly mcpApps?: ProviderAdapterV2McpApps;
   /** Absent when the agent has no way to sign an MCP server in. */

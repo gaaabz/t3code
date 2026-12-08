@@ -26,3 +26,89 @@ export type GentleProfileBinding = typeof GentleProfileBinding.Type;
 
 export const GentleProfileApplyMode = Schema.Literals(["default", "session"]);
 export type GentleProfileApplyMode = typeof GentleProfileApplyMode.Type;
+
+export const GentleProfileErrorCode = Schema.Literals([
+  "unknown_profile",
+  "profile_apply_busy",
+  "profiles_unavailable",
+  "invalid_request",
+]);
+export type GentleProfileErrorCode = typeof GentleProfileErrorCode.Type;
+
+export const GentleProfileFailure = Schema.Struct({
+  status: Schema.Literal("failed"),
+  error: GentleProfileErrorCode,
+  message: Schema.String,
+});
+export type GentleProfileFailure = typeof GentleProfileFailure.Type;
+
+export const GentleProfileApplyInput = Schema.Struct({
+  profileName: GentleProfileName,
+  mode: GentleProfileApplyMode,
+  confirmation: Schema.optional(TrimmedNonEmptyString),
+});
+export type GentleProfileApplyInput = typeof GentleProfileApplyInput.Type;
+
+export const GentleProfileNote = Schema.Struct({
+  level: Schema.Literals(["info", "warning", "error"]),
+  text: Schema.String,
+});
+export type GentleProfileNote = typeof GentleProfileNote.Type;
+
+export const GentleProfileConfirmation = Schema.Struct({
+  title: Schema.String,
+  message: Schema.String,
+  token: TrimmedNonEmptyString,
+});
+export type GentleProfileConfirmation = typeof GentleProfileConfirmation.Type;
+
+export const GentleProfileApplyResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literals(["applied", "not_applied"]),
+    profileName: GentleProfileName,
+    mode: GentleProfileApplyMode,
+    notes: Schema.Array(GentleProfileNote),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("confirmation_required"),
+    profileName: GentleProfileName,
+    mode: GentleProfileApplyMode,
+    confirmation: GentleProfileConfirmation,
+  }),
+  GentleProfileFailure,
+]);
+export type GentleProfileApplyResult = typeof GentleProfileApplyResult.Type;
+
+export const GentleProfileBindingResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("ok"), binding: GentleProfileBinding }),
+  GentleProfileFailure,
+]);
+export type GentleProfileBindingResult = typeof GentleProfileBindingResult.Type;
+
+export const GentleProfileClearResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literals(["cleared", "unchanged", "not_cleared"]),
+    binding: GentleProfileBinding,
+  }),
+  GentleProfileFailure,
+]);
+export type GentleProfileClearResult = typeof GentleProfileClearResult.Type;
+
+export const GentleProfileApplied = Schema.Struct({
+  profileName: GentleProfileName,
+  mode: GentleProfileApplyMode,
+});
+export type GentleProfileApplied = typeof GentleProfileApplied.Type;
+
+export const GentleProfileSummary = Schema.Struct({ name: GentleProfileName });
+export type GentleProfileSummary = typeof GentleProfileSummary.Type;
+
+export const GentleProfileListResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("ok"),
+    profiles: Schema.Array(GentleProfileSummary),
+    activeProfileName: Schema.NullOr(GentleProfileName),
+  }),
+  GentleProfileFailure,
+]);
+export type GentleProfileListResult = typeof GentleProfileListResult.Type;
