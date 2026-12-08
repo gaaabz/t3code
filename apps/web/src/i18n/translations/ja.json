@@ -22151,5 +22151,13 @@
   "6e46dc30f2cfe1d5": "No threads in the grid yet.",
   "3012b054473fa1df": "Start one with \"New chat\", or right-click a thread in the sidebar and choose \"Add to grid\".",
   "f340a92b5587c8e5": "Grid is full",
-  "879c4fb58af47cf1": ["The grid holds up to ", ["max"], " threads. Remove one first."]
+  "879c4fb58af47cf1": ["The grid holds up to ", ["max"], " threads. Remove one first."],
+  "d1f5354a78226035": "このスレッドは別ウィンドウで開いています",
+  "8f854df0cff4fba4": "ここに戻す",
+  "42b160509203f90d": "ウィンドウを表示",
+  "4e4aef4304d3d46b": "メインウィンドウに戻る",
+  "fdce7a834dd0dc4e": "別ウィンドウで開く",
+  "3c308ae0ad70a2b1": "スレッドを右クリックすると、別ウィンドウで開けます。",
+  "d5955ff43dc976f4": "スレッドのポップアウトウィンドウ",
+  "0419a86dcbff1088": "beta ポップアウト 分離 フローティング 独立 スレッド ウィンドウ"
 }
