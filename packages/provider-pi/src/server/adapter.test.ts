@@ -749,6 +749,57 @@ const GENTLE_APPLY_PROFILE_TEXT = `/gentle:desktop ${JSON.stringify({
 })}`;
 const MOBILE_SENDER = { creationSource: "mobile" } as const;
 
+const startGentleBackgroundTask = Effect.fnUntraced(function* (
+  fake: FakePi,
+  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  providerThread: OrchestrationV2ProviderThread,
+  taskId = "task-9",
+) {
+  yield* startTurn(runtime, providerThread);
+  yield* fake.takeRequest("prompt");
+  yield* fake.emit({ type: "agent_start" });
+  yield* fake.emit({
+    type: "tool_execution_end",
+    toolCallId: `call_${taskId}`,
+    toolName: "subagent_run",
+    isError: false,
+    result: {
+      content: [{ type: "text", text: `Started scout in the background as task ${taskId}.` }],
+      details: {
+        gentleAgents: {
+          taskId,
+          agent: "scout",
+          label: null,
+          status: "running",
+          mode: "background",
+          lastStep: "reading the adapter",
+          model: "anthropic/claude-haiku-5-5",
+        },
+      },
+    },
+  });
+});
+
+const gentleResultMessage = (status: string, taskId = "task-9") => ({
+  role: "custom",
+  customType: "gentle-agents.result",
+  content: `scout ${status}`,
+  display: true,
+  details: {
+    gentleAgents: {
+      taskId,
+      agent: "scout",
+      label: null,
+      status,
+      mode: "background",
+      lastStep: "wrote the report",
+      model: "anthropic/claude-haiku-5-5",
+    },
+  },
+});
+
+const PI_PROCESS_ENDED_REASON = "Pi process ended before the subagent finished";
+
 describe("PiAdapterV2", () => {
   it.effect("rejects unsupported Plan mode before opening a session or starting a turn", () =>
     Effect.gen(function* () {
@@ -3778,6 +3829,181 @@ describe("PiAdapterV2", () => {
       assert.deepEqual(createdAfter, []);
       assert.deepEqual(conversation, []);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps a background gentle-agents task as pending work until it settles", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const otherThread = { ...providerThread, id: ProviderThreadId.make("other-provider-thread") };
+      const pending = (thread: OrchestrationV2ProviderThread) =>
+        runtime.hasPendingBackgroundWorkForThread!(thread, { includeSubagents: true });
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      assert.isFalse(yield* pending(providerThread));
+      yield* startGentleBackgroundTask(fake, runtime, providerThread);
+      yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+      );
+      yield* fake.emit({ type: "agent_settled" });
+      yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      assert.isTrue(yield* pending(providerThread));
+      assert.isFalse(yield* pending(otherThread));
+      assert.isFalse(yield* runtime.hasPendingBackgroundWorkForThread!(providerThread));
+      const message = gentleResultMessage("completed");
+      yield* fake.emit({ type: "message_start", message });
+      yield* fake.emit({ type: "message_end", message });
+      yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "completed",
+      );
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      assert.isFalse(yield* pending(providerThread));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["failed", "timed_out", "cancelled"] as const)(
+    "stops counting a gentle-agents task that ends %s",
+    (status) =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        yield* startGentleBackgroundTask(fake, runtime, providerThread);
+        yield* takeEvent(
+          (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+        );
+        assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+        const message = gentleResultMessage(status);
+        yield* fake.emit({ type: "message_start", message });
+        yield* fake.emit({ type: "message_end", message });
+        yield* takeEvent(
+          (event) => event.type === "subagent.updated" && event.subagent.status !== "running",
+        );
+        assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stops counting a gentle-agents task that a widget snapshot no longer lists", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startGentleBackgroundTask(fake, runtime, providerThread);
+      yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+      );
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "gentle-widget",
+        method: "setWidget",
+        widgetKey: "gentle-agents",
+        widgetLines: [
+          JSON.stringify({ schema: "gentle-agents.activity/v1", summary: "tasks", tasks: [] }),
+        ],
+      });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "marker",
+        toolName: "marker",
+        result: { content: [{ type: "text", text: "after" }] },
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "dynamic_tool" &&
+          event.turnItem.toolName === "marker",
+      );
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["unexpected exit", "stop"] as const)(
+    "fails an in-flight gentle-agents task when Pi ends by %s",
+    (ending) =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        yield* startGentleBackgroundTask(fake, runtime, providerThread);
+        const running = yield* takeEvent(
+          (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+        );
+        yield* fake.emit({
+          type: "extension_ui_request",
+          id: "gentle-widget",
+          method: "setWidget",
+          widgetKey: "gentle-agents",
+          widgetLines: [
+            JSON.stringify({
+              schema: "gentle-agents.activity/v1",
+              summary: "tasks",
+              tasks: [
+                {
+                  summary: { id: "task-9", agent: "scout", status: "running", lastStep: "reading" },
+                  thread: { version: 1, dropped: 0, items: [] },
+                },
+              ],
+            }),
+          ],
+        });
+        const held = yield* takeEvent((event) => event.type === "background_work.updated");
+        assert.isTrue(held.type === "background_work.updated" && held.pending);
+        if (held.type !== "background_work.updated") return;
+        if (ending === "stop") {
+          yield* runtime.interruptTurn({
+            providerThread,
+            providerTurnId: held.providerTurnId,
+            requestRuntimeRestart: true,
+          });
+        } else {
+          yield* fake.emit({ type: "agent_settled" });
+          yield* takeEvent((event) => event.type === "turn.terminal");
+          yield* fake.closeStdout;
+        }
+        const failed = yield* takeEvent(
+          (event) => event.type === "subagent.updated" && event.subagent.status === "failed",
+        );
+        assert.isTrue(
+          failed.type === "subagent.updated" &&
+            running.type === "subagent.updated" &&
+            failed.subagent.id === running.subagent.id &&
+            failed.subagent.childThreadId === running.subagent.childThreadId &&
+            failed.subagent.result === PI_PROCESS_ENDED_REASON &&
+            failed.subagent.completedAt !== null,
+        );
+        const item = yield* takeEvent(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "subagent" &&
+            event.turnItem.status === "failed",
+        );
+        assert.isTrue(
+          item.type === "turn_item.updated" &&
+            item.turnItem.type === "subagent" &&
+            item.turnItem.result === PI_PROCESS_ENDED_REASON,
+        );
+        const released = yield* takeEvent((event) => event.type === "background_work.updated");
+        assert.isTrue(released.type === "background_work.updated" && !released.pending);
+        assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("projects a gentle-agents task's widget conversation into its child thread", () =>

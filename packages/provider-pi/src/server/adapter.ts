@@ -138,6 +138,7 @@ const decodePiJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unk
 const PI_SESSION_TIMEOUT_MS = 60_000;
 // Reload restarts every extension; with a typical set it takes about 20s.
 const PI_RELOAD_TIMEOUT_MS = 180_000;
+const PI_PROCESS_ENDED_REASON = "Pi process ended before the subagent finished";
 /** pi refreshes an idle prompt cache only while it runs: first after 270 s, then for up to 30 minutes. */
 const PI_IDLE_CACHE_WARMING_MS = 30 * 60_000;
 const MAX_EXTENSION_STATUSES = 32;
@@ -2081,6 +2082,27 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         });
       });
 
+      const hasLiveGentleTask = (providerThreadId?: OrchestrationV2ProviderThread["id"]) =>
+        [...piGentleAgentTasks.values()].some(
+          (tracked) =>
+            tracked.background &&
+            !tracked.absentFromWidget &&
+            isActiveSubagentStatus(tracked.status) &&
+            (providerThreadId === undefined ||
+              tracked.turn.turnInput.providerThread.id === providerThreadId),
+        );
+
+      const failOpenGentleTasks = Effect.fnUntraced(function* () {
+        for (const tracked of piGentleAgentTasks.values()) {
+          if (!isActiveSubagentStatus(tracked.status)) continue;
+          yield* emitGentleAgentSubagent(tracked, "failed", undefined, PI_PROCESS_ENDED_REASON);
+        }
+        for (const providerTurnId of piGentleBackgroundTurns) {
+          yield* updateGentleBackgroundWork(providerTurnId, false);
+        }
+      });
+      yield* Effect.addFinalizer(() => failOpenGentleTasks());
+
       const emitGentleAgentTask = Effect.fnUntraced(function* (
         turn: ActivePiTurn,
         toolCallId: string,
@@ -2109,6 +2131,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           },
           background: recordString(details, "mode") === "background",
           status,
+          absentFromWidget: false,
           key: "",
           result: null,
         };
@@ -2229,12 +2252,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const tasks = recordField(snapshot, "tasks");
           if (!Array.isArray(tasks)) continue;
           const activeTurns = new Set<OrchestrationV2ProviderTurn["id"]>();
+          const listed = new Set<PiGentleAgentTask>();
           for (const task of tasks) {
             const summary = recordField(task, "summary");
             const taskId = recordString(summary, "id");
             const tracked = taskId === undefined ? undefined : piGentleAgentTasks.get(taskId);
             const status = piGentleAgentStatus(recordString(summary, "status"));
             if (tracked === undefined || status === undefined) continue;
+            listed.add(tracked);
+            tracked.absentFromWidget = false;
             yield* emitGentleAgentSubagent(
               tracked,
               status,
@@ -2245,6 +2271,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (tracked.background && isActiveSubagentStatus(status)) {
               activeTurns.add(tracked.turn.providerTurn.id);
             }
+          }
+          for (const tracked of piGentleAgentTasks.values()) {
+            if (!listed.has(tracked)) tracked.absentFromWidget = true;
           }
           for (const providerTurnId of activeTurns) {
             yield* updateGentleBackgroundWork(providerTurnId, true);
@@ -3526,6 +3555,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 state.activeTurn === null &&
                 pendingWake === null &&
                 piAsyncRuns.size === 0 &&
+                !hasLiveGentleTask() &&
                 pendingPrompts.size === 0 &&
                 !nativeCompacting &&
                 !registrationInProgress &&
@@ -3562,6 +3592,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               } else {
                 yield* cancelPendingPrompts(yield* DateTime.now);
               }
+              yield* failOpenGentleTasks();
               if (unsolicitedActivityDetected) {
                 yield* updateProviderSession("error", PI_UNSOLICITED_ACTIVITY_ERROR);
                 yield* Queue.end(events);
@@ -4091,16 +4122,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           ).pipe(Effect.map(listResultFromFrame)),
           changes: Stream.fromPubSub(gentleProfileChanges),
         },
-        // An async pi-subagents run dies with the Pi process, so the session stays loaded for it.
-        hasPendingBackgroundWork: Effect.sync(() => pendingWake !== null || piAsyncRuns.size > 0),
+        // Async pi-subagents runs and gentle-pi tasks die with the Pi process, so the session stays loaded.
+        hasPendingBackgroundWork: Effect.sync(
+          () => pendingWake !== null || piAsyncRuns.size > 0 || hasLiveGentleTask(),
+        ),
         hasPendingBackgroundWorkForThread: (providerThread, probe) =>
           Effect.sync(
             () =>
               (pendingWake !== null && pendingWake.state.providerThread.id === providerThread.id) ||
               (probe?.includeSubagents === true &&
-                [...piAsyncRuns.values()].some(
+                ([...piAsyncRuns.values()].some(
                   (run) => run.turn.turnInput.providerThread.id === providerThread.id,
-                )),
+                ) ||
+                  hasLiveGentleTask(providerThread.id))),
           ),
         getModelContextWindow: (selection) => {
           if (selection.instanceId !== options.instanceId) return undefined;
@@ -5466,6 +5500,7 @@ interface PiGentleAgentTask {
   };
   readonly background: boolean;
   status: OrchestrationV2Subagent["status"];
+  absentFromWidget: boolean;
   key: string;
   result: string | null;
 }
