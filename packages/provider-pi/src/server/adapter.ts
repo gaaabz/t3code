@@ -27,6 +27,7 @@ import {
   type ProviderApprovalDecision,
   type ProviderInstanceId,
   type MessageId,
+  type ThreadId,
   type OrchestrationV2ProviderTurnTokenUsage,
 } from "@t3tools/contracts";
 import { PiSettings } from "../settings.ts";
@@ -71,6 +72,11 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import {
+  makeSubagentChildThread,
+  makeSubagentConversationArtifacts,
+  subagentThreadTitle,
+} from "@t3tools/provider-core/server/subagentProjection";
+import {
   findReportedPiModel,
   makePiRpcConnection,
   resolvePiModelSlug,
@@ -108,6 +114,7 @@ const PI_GENTLE_AGENTS_WIDGET = "gentle-agents";
 // gentle-pi publishes one JSON line per widget snapshot; every line carries this schema.
 const PI_GENTLE_AGENTS_SCHEMA = "gentle-agents.activity/v1";
 const PI_GENTLE_AGENTS_RESULT = "gentle-agents.result";
+const PI_SUBAGENT_CONVERSATION_ORDINAL = 100;
 const decodePiJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const PI_SESSION_TIMEOUT_MS = 60_000;
 // Reload restarts every extension; with a typical set it takes about 20s.
@@ -697,6 +704,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       // updates share one record per task id.
       const piGentleAgentTasks = new Map<string, PiGentleAgentTask>();
       const piGentleBackgroundTurns = new Set<OrchestrationV2ProviderTurn["id"]>();
+      const piSubagentThreadIds = new Set<ThreadId>();
+      const piSubagentItems = new Map<
+        string,
+        { readonly item: unknown; readonly startedAt: DateTime.Utc }
+      >();
       // Pi can settle immediately after dialog response; serialize so terminal cannot overtake request resolution.
       const sessionEventPermit = yield* Semaphore.make(1);
       let threadState: PiThreadState | null = null;
@@ -1703,6 +1715,168 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
       });
 
+      const subagentChildIds = (turn: ActivePiTurn, nativeTaskId: string) => ({
+        childThreadId: idAllocator.derive.subagentThread({
+          driver: PI_PROVIDER,
+          nativeThreadId: `${turn.turnInput.providerThread.id}:${nativeTaskId}`,
+        }),
+        childRootNodeId: idAllocator.derive.nodeFromProviderItem({
+          driver: PI_PROVIDER,
+          nativeItemId: `${nativeTaskId}:thread-root`,
+        }),
+      });
+
+      const emitSubagentMessage = Effect.fnUntraced(function* (input: {
+        readonly nativeItemId: string;
+        readonly childThreadId: ThreadId;
+        readonly childRootNodeId: OrchestrationV2ExecutionNode["id"];
+        readonly senderThreadId?: ThreadId;
+        readonly role: "user" | "assistant";
+        readonly text: string;
+        readonly ordinal: number;
+        readonly now: DateTime.Utc;
+      }) {
+        const artifacts = makeSubagentConversationArtifacts({
+          messageId: idAllocator.derive.messageFromProviderItem({
+            driver: PI_PROVIDER,
+            nativeItemId: input.nativeItemId,
+          }),
+          turnItemId: idAllocator.derive.turnItemFromProviderItem({
+            driver: PI_PROVIDER,
+            nativeItemId: input.nativeItemId,
+          }),
+          threadId: input.childThreadId,
+          ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
+          rootNodeId: input.childRootNodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: providerRef(input.nativeItemId),
+          role: input.role,
+          text: input.text,
+          ordinal: input.ordinal,
+          now: input.now,
+        });
+        yield* emit({ type: "message.updated", driver: PI_PROVIDER, message: artifacts.message });
+        yield* emit({
+          type: "turn_item.updated",
+          driver: PI_PROVIDER,
+          turnItem: artifacts.turnItem,
+        });
+      });
+
+      const projectSubagentThread = Effect.fnUntraced(function* (
+        tracked: PiGentleAgentTask,
+        thread: unknown,
+      ) {
+        const items = recordField(thread, "items");
+        if (!Array.isArray(items)) return;
+        const dropped = recordNumber(thread, "dropped") ?? 0;
+        const nativeTaskId = `${tracked.toolCallId}:subagent:${tracked.taskId}`;
+        const { childThreadId, childRootNodeId } = subagentChildIds(tracked.turn, nativeTaskId);
+        for (const [index, item] of items.entries()) {
+          const position = dropped + index;
+          const nativeItemId = `${nativeTaskId}:thread:${position}`;
+          const known = piSubagentItems.get(nativeItemId);
+          if (known !== undefined && NodeUtil.isDeepStrictEqual(known.item, item)) continue;
+          const kind = recordString(item, "kind");
+          const text = recordString(item, "text") ?? "";
+          const toolName = recordString(item, "name");
+          const usable =
+            kind === "tool" ? toolName !== undefined : text.trim().length > 0 && kind !== undefined;
+          if (!usable) continue;
+          const now = yield* DateTime.now;
+          const startedAt = known?.startedAt ?? now;
+          piSubagentItems.set(nativeItemId, { item, startedAt });
+          const ordinal = PI_SUBAGENT_CONVERSATION_ORDINAL + 1 + position;
+          if (kind === "text") {
+            yield* emitSubagentMessage({
+              nativeItemId,
+              childThreadId,
+              childRootNodeId,
+              role: "assistant",
+              text,
+              ordinal,
+              now: startedAt,
+            });
+            continue;
+          }
+          const base = {
+            id: idAllocator.derive.turnItemFromProviderItem({
+              driver: PI_PROVIDER,
+              nativeItemId,
+            }),
+            threadId: childThreadId,
+            runId: null,
+            nodeId: childRootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: providerRef(nativeItemId),
+            parentItemId: null,
+            ordinal,
+            startedAt,
+            updatedAt: now,
+          };
+          if (kind === "thinking") {
+            yield* emit({
+              type: "turn_item.updated",
+              driver: PI_PROVIDER,
+              turnItem: {
+                ...base,
+                status: "completed",
+                title: null,
+                completedAt: now,
+                type: "reasoning",
+                text,
+                streaming: false,
+              },
+            });
+          } else if (kind === "note") {
+            yield* emit({
+              type: "turn_item.updated",
+              driver: PI_PROVIDER,
+              turnItem: {
+                ...base,
+                status: "completed",
+                title: text,
+                completedAt: now,
+                type: "system_notice",
+                message: text,
+              },
+            });
+          } else if (kind === "tool" && toolName !== undefined) {
+            const rawArgs = recordString(item, "args") ?? "";
+            const parsedArgs = Option.getOrUndefined(decodePiJson(rawArgs));
+            const output = recordString(item, "output") ?? "";
+            const status =
+              recordField(item, "running") === true
+                ? "running"
+                : recordField(item, "isError") === true
+                  ? "failed"
+                  : "completed";
+            yield* emit({
+              type: "turn_item.updated",
+              driver: PI_PROVIDER,
+              turnItem: {
+                ...base,
+                status,
+                completedAt: status === "running" ? null : now,
+                title: toolName,
+                type: "dynamic_tool",
+                ...mcpToolPresentation({ toolName }),
+                toolName,
+                input:
+                  Predicate.isObject(parsedArgs) && !Array.isArray(parsedArgs)
+                    ? parsedArgs
+                    : rawArgs.length > 0
+                      ? { arguments: rawArgs }
+                      : {},
+                ...(output.length > 0 ? { output } : {}),
+              },
+            });
+          }
+        }
+      });
+
       const emitSubagent = Effect.fnUntraced(function* (
         turn: ActivePiTurn,
         toolCallId: string,
@@ -1714,6 +1888,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           readonly status: OrchestrationV2Subagent["status"];
           readonly progress?: string | undefined;
           readonly result: string | null;
+          readonly projectPrompt?: boolean;
         },
       ) {
         const emittedAt = yield* DateTime.now;
@@ -1728,6 +1903,33 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         });
         const startedAt = turn.toolStartedAt.get(nativeTaskId) ?? emittedAt;
         turn.toolStartedAt.set(nativeTaskId, startedAt);
+        const { childThreadId, childRootNodeId } = subagentChildIds(turn, nativeTaskId);
+        const newThread = !piSubagentThreadIds.has(childThreadId);
+        if (newThread) {
+          piSubagentThreadIds.add(childThreadId);
+          yield* emit({
+            type: "app_thread.created",
+            driver: PI_PROVIDER,
+            appThread: makeSubagentChildThread({
+              parentThread: turn.turnInput.appThread,
+              childThreadId,
+              parentNodeId: subagentId,
+              activeProviderThreadId: null,
+              providerInstanceId: options.instanceId,
+              modelSelection: turn.turnInput.modelSelection,
+              title: subagentThreadTitle({
+                parentTitle: turn.turnInput.appThread.title,
+                title: task.agent,
+                prompt: task.task,
+                ordinal: piSubagentThreadIds.size,
+              }),
+              now: emittedAt,
+              createdBy: "agent",
+              creationSource: "provider",
+            }),
+            createOnly: true,
+          });
+        }
         const finished =
           task.status !== "running" && task.status !== "pending" && task.status !== "waiting";
         const progress = task.progress === undefined ? {} : { progress: task.progress };
@@ -1744,7 +1946,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             driver: PI_PROVIDER,
             providerInstanceId: options.instanceId,
             providerThreadId: turn.turnInput.providerThread.id,
-            childThreadId: null,
+            childThreadId,
             nativeTaskRef: providerRef(nativeTaskId),
             prompt: task.task,
             title: task.agent,
@@ -1758,6 +1960,39 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           },
         });
         yield* emit({
+          type: "node.updated",
+          driver: PI_PROVIDER,
+          node: {
+            id: childRootNodeId,
+            threadId: childThreadId,
+            runId: null,
+            parentNodeId: null,
+            rootNodeId: childRootNodeId,
+            kind: "root_turn",
+            status: task.status,
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: providerRef(nativeTaskId),
+            runtimeRequestId: null,
+            checkpointScopeId: null,
+            startedAt,
+            completedAt: finished ? emittedAt : null,
+          },
+        });
+        if (newThread && task.projectPrompt === true && task.task.trim().length > 0) {
+          yield* emitSubagentMessage({
+            nativeItemId: `${nativeTaskId}:prompt`,
+            childThreadId,
+            childRootNodeId,
+            senderThreadId: turn.turnInput.threadId,
+            role: "user",
+            text: task.task,
+            ordinal: PI_SUBAGENT_CONVERSATION_ORDINAL,
+            now: emittedAt,
+          });
+        }
+        yield* emit({
           type: "turn_item.updated",
           driver: PI_PROVIDER,
           turnItem: {
@@ -1770,7 +2005,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             origin: "provider_native",
             driver: PI_PROVIDER,
             providerInstanceId: options.instanceId,
-            childThreadId: null,
+            childThreadId,
             prompt: task.task,
             ...progress,
             result: task.result,
@@ -1820,6 +2055,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         if (result !== null) tracked.result = result;
         yield* emitSubagent(tracked.turn, tracked.toolCallId, tracked.taskId, {
           ...tracked.description,
+          projectPrompt: true,
           status,
           progress: isActiveSubagentStatus(status) ? progress : undefined,
           result: tracked.result,
@@ -1986,6 +2222,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               recordString(summary, "lastStep"),
               null,
             );
+            yield* projectSubagentThread(tracked, recordField(task, "thread"));
             if (tracked.background && isActiveSubagentStatus(status)) {
               activeTurns.add(tracked.turn.providerTurn.id);
             }
