@@ -119,6 +119,7 @@ import * as GuestShareService from "../src/guest/GuestShareService.ts";
 import * as ServerHttp from "../src/http.ts";
 import * as IssueService from "../src/issue/IssueService.ts";
 import * as IssueTrackerConnections from "../src/issue/IssueTrackerConnections.ts";
+import * as GentleProfileService from "../src/gentleProfile/GentleProfileService.ts";
 import * as Keybindings from "../src/keybindings.ts";
 import * as AgentMcpServers from "../src/mcp/AgentMcpServers.ts";
 import * as McpAppRequests from "../src/mcpApps/McpAppRequests.ts";
@@ -1335,6 +1336,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(DeviceService.DeviceService)({}),
         Layer.mock(EnvironmentTheme.EnvironmentThemeService)({ streamChanges: Stream.never }),
         Layer.mock(HostResources.HostResources)({ pressure: Stream.never }),
+        Layer.mock(GentleProfileService.GentleProfileService)({}),
         Layer.mock(McpAppRequests.McpAppRequests)({}),
         Layer.mock(McpSignIn.McpSignIn)({}),
         Layer.mock(ModelManifest.ModelManifest)({}),

@@ -4330,6 +4330,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
   }),
   /**
+   * Records the profile gentle-pi reports for a thread's session. Internal so
+   * no client can show a profile gentle-pi did not report.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.gentle-profile-binding.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    binding: GentleProfileBinding,
+  }),
+  /**
    * Sets where a thread is in a move to a linked environment, or clears it
    * (`handoff: null`). Moving to `pending` or `departing` requires none in
    * progress, and `departing` requires no live or queued run, so a turn and

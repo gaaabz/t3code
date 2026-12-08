@@ -564,6 +564,30 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    gentleProfileList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:thread:gentle-profile-list",
+      tag: WS_METHODS.gentleProfilesList,
+      scheduler,
+      concurrency,
+    }),
+    gentleProfileGet: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:thread:gentle-profile-get",
+      tag: WS_METHODS.gentleProfilesGet,
+      scheduler,
+      concurrency,
+    }),
+    gentleProfileApply: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:thread:gentle-profile-apply",
+      tag: WS_METHODS.gentleProfilesApply,
+      scheduler,
+      concurrency,
+    }),
+    gentleProfileClear: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:thread:gentle-profile-clear",
+      tag: WS_METHODS.gentleProfilesClear,
+      scheduler,
+      concurrency,
+    }),
     // Outside the thread's queue: finishing can wait on the agent, and messages must not.
     mcpSignInStart: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:commands:thread:mcp-sign-in-start",

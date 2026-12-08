@@ -24,6 +24,7 @@ import {
   ContextTransferId,
   EnvironmentId,
   EventId,
+  type GentleProfileBinding,
   IssueTrackerKind,
   MessageId,
   NodeId,
@@ -3892,6 +3893,31 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         DateTime.toEpochMillis(taggedShell.updatedAt),
         DateTime.toEpochMillis(untaggedShell.updatedAt),
       );
+
+      const setProfile = (commandId: string, binding: GentleProfileBinding) =>
+        orchestrator.dispatch({
+          type: "thread.gentle-profile-binding.set",
+          commandId: CommandId.make(commandId),
+          threadId,
+          binding,
+        });
+      const bound = { state: "bound", profileName: "fast" } as const;
+      yield* setProfile("lifecycle-profile-bound", bound);
+      const boundShell = shellOf(yield* orchestrator.getShellSnapshot());
+      assert.deepEqual(boundShell.gentleProfileBinding, bound);
+      // A profile is not activity, so the thread keeps its place in thread lists.
+      assert.equal(
+        DateTime.toEpochMillis(boundShell.updatedAt),
+        DateTime.toEpochMillis(taggedShell.updatedAt),
+      );
+      const profileSequence = (yield* orchestrator.getShellSnapshot()).snapshotSequence;
+      yield* setProfile("lifecycle-profile-same", bound);
+      assert.equal((yield* orchestrator.getShellSnapshot()).snapshotSequence, profileSequence);
+      yield* setProfile("lifecycle-profile-unbound", { state: "unbound", profileName: null });
+      assert.deepEqual(shellOf(yield* orchestrator.getShellSnapshot()).gentleProfileBinding, {
+        state: "unbound",
+        profileName: null,
+      });
 
       const group = { id: "handoff", name: "Remote work" };
       const setGroup = (commandId: string, expectedGroup: typeof group | null = null) =>

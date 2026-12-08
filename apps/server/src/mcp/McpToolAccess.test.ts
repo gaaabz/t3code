@@ -8,10 +8,13 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
+// @effect-diagnostics nodeBuiltinImport:off - lists the toolkit folders synchronously, outside any Effect runtime.
+import * as NodeFS from "node:fs";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -539,5 +542,25 @@ it.effect("refuses to build a thread-bound tool that outside clients would be of
     expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain(
       "reads_as_caller acts as its calling thread",
     );
+  }),
+);
+
+it.effect("offers agents no tool that switches or clears a gentle profile", () =>
+  Effect.promise(async () => {
+    const toolNames: Array<string> = [];
+    let toolkits = 0;
+    for (const entry of NodeFS.readdirSync(new URL("./toolkits/", import.meta.url), {
+      withFileTypes: true,
+    })) {
+      if (!entry.isDirectory()) continue;
+      const exports: Record<string, unknown> = await import(`./toolkits/${entry.name}/tools.ts`);
+      for (const value of Object.values(exports)) {
+        if (!Predicate.hasProperty(value, "tools") || !Predicate.isObject(value.tools)) continue;
+        toolkits += 1;
+        toolNames.push(...Object.keys(value.tools));
+      }
+    }
+    expect(toolkits).toBeGreaterThan(10);
+    expect(toolNames.filter((name) => /profile|gentle/i.test(name))).toEqual([]);
   }),
 );

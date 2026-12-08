@@ -517,6 +517,15 @@ import {
   SourceControlSignInResult,
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
+import {
+  GentleProfileApplyThreadInput,
+  GentleProfileRequestError,
+  GentleProfileThreadApplyResult,
+  GentleProfileThreadBindingResult,
+  GentleProfileThreadClearResult,
+  GentleProfileThreadInput,
+  GentleProfileThreadListResult,
+} from "./gentleProfile.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
@@ -556,6 +565,10 @@ export const WS_METHODS = {
 
   providerUploadFeedback: "provider.uploadFeedback",
   providerReloadSession: "provider.reloadSession",
+  gentleProfilesList: "gentleProfiles.list",
+  gentleProfilesGet: "gentleProfiles.get",
+  gentleProfilesApply: "gentleProfiles.apply",
+  gentleProfilesClear: "gentleProfiles.clear",
   providerMcpSignInStart: "provider.mcpSignIn.start",
   mcpGatewayServers: "mcpGateway.servers",
   mcpServerIcons: "mcpGateway.serverIcons",
@@ -1967,6 +1980,30 @@ const WsProviderReloadSessionRpc = Rpc.make(WS_METHODS.providerReloadSession, {
   error: Schema.Union([ProviderReloadSessionError, EnvironmentAuthorizationError]),
 });
 
+const WsGentleProfilesListRpc = Rpc.make(WS_METHODS.gentleProfilesList, {
+  payload: GentleProfileThreadInput,
+  success: GentleProfileThreadListResult,
+  error: Schema.Union([GentleProfileRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsGentleProfilesGetRpc = Rpc.make(WS_METHODS.gentleProfilesGet, {
+  payload: GentleProfileThreadInput,
+  success: GentleProfileThreadBindingResult,
+  error: Schema.Union([GentleProfileRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsGentleProfilesApplyRpc = Rpc.make(WS_METHODS.gentleProfilesApply, {
+  payload: GentleProfileApplyThreadInput,
+  success: GentleProfileThreadApplyResult,
+  error: Schema.Union([GentleProfileRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsGentleProfilesClearRpc = Rpc.make(WS_METHODS.gentleProfilesClear, {
+  payload: GentleProfileThreadInput,
+  success: GentleProfileThreadClearResult,
+  error: Schema.Union([GentleProfileRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProviderMcpSignInStartRpc = Rpc.make(WS_METHODS.providerMcpSignInStart, {
   payload: ProviderMcpSignInStartInput,
   success: ProviderMcpSignInStartResult,
@@ -2889,6 +2926,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpAppsUpdateModelContextRpc,
   WsProviderUploadFeedbackRpc,
   WsProviderReloadSessionRpc,
+  WsGentleProfilesListRpc,
+  WsGentleProfilesGetRpc,
+  WsGentleProfilesApplyRpc,
+  WsGentleProfilesClearRpc,
   WsProviderMcpSignInStartRpc,
   WsProviderMcpSignInCompleteRpc,
   WsMcpGatewayServersRpc,

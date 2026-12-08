@@ -1,5 +1,7 @@
 import {
   AuthEnvironmentMaintainScope,
+  CLIENT_GUARDED_RPC_SCOPES,
+  clientRpcRequiredScopes,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
   AuthProvidersManageScope,
@@ -144,6 +146,88 @@ describe("RPC scope middleware", () => {
     }),
   );
 });
+
+it("keeps switching a profile behind the guarded operate scope and reading one behind read", () => {
+  for (const method of [WS_METHODS.gentleProfilesApply, WS_METHODS.gentleProfilesClear]) {
+    expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    expect(CLIENT_GUARDED_RPC_SCOPES[method]).toBe(AuthOrchestrationOperateScope);
+    expect(clientRpcRequiredScopes(method, undefined)).toEqual([AuthOrchestrationOperateScope]);
+  }
+  for (const method of [WS_METHODS.gentleProfilesList, WS_METHODS.gentleProfilesGet]) {
+    expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    expect(Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)).toBe(false);
+  }
+});
+
+it.effect("lets a read-only session list profiles but never reach apply or clear", () =>
+  Effect.gen(function* () {
+    const tested = [
+      WS_METHODS.gentleProfilesList,
+      WS_METHODS.gentleProfilesApply,
+      WS_METHODS.gentleProfilesClear,
+    ] as const;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+          !(tested as ReadonlyArray<string>).includes(tag),
+      ),
+    );
+    const applied: string[] = [];
+    const handlers = Layer.mergeAll(
+      group.toLayerHandler(WS_METHODS.gentleProfilesList, () =>
+        Effect.succeed({ status: "unavailable", reason: "session_not_running" } as const),
+      ),
+      group.toLayerHandler(WS_METHODS.gentleProfilesApply, ({ profileName }) =>
+        Effect.sync(() => applied.push(profileName)).pipe(
+          Effect.as({ status: "unavailable", reason: "session_not_running" } as const),
+        ),
+      ),
+      group.toLayerHandler(WS_METHODS.gentleProfilesClear, () =>
+        Effect.sync(() => applied.push("clear")).pipe(
+          Effect.as({ status: "unavailable", reason: "session_not_running" } as const),
+        ),
+      ),
+    );
+    const reader = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope]))),
+    );
+    const threadId = ThreadId.make("thread-profile");
+
+    expect((yield* reader[WS_METHODS.gentleProfilesList]({ threadId })).status).toBe("unavailable");
+    expect(
+      yield* reader[WS_METHODS.gentleProfilesApply]({
+        threadId,
+        profileName: "fast",
+        mode: "session",
+      }).pipe(Effect.flip),
+    ).toMatchObject({
+      _tag: "EnvironmentAuthorizationError",
+      requiredPermission: AuthOrchestrationOperateScope,
+    });
+    expect(
+      yield* reader[WS_METHODS.gentleProfilesClear]({ threadId }).pipe(Effect.flip),
+    ).toMatchObject({
+      _tag: "EnvironmentAuthorizationError",
+      requiredPermission: AuthOrchestrationOperateScope,
+    });
+    expect(applied).toEqual([]);
+
+    const operator = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.merge(
+          handlers,
+          RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+        ),
+      ),
+    );
+    yield* operator[WS_METHODS.gentleProfilesApply]({
+      threadId,
+      profileName: "fast",
+      mode: "session",
+    });
+    expect(applied).toEqual(["fast"]);
+  }).pipe(Effect.scoped),
+);
 
 it.effect("allows issue reads but requires a source-control grant before commenting", () =>
   Effect.gen(function* () {

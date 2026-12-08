@@ -155,6 +155,7 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
+import * as GentleProfileService from "./gentleProfile/GentleProfileService.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
@@ -2035,6 +2036,7 @@ export const layerWsRpc = (
 
       const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
+      const gentleProfiles = yield* GentleProfileService.GentleProfileService;
       const mcpSignIn = yield* McpSignIn.McpSignIn;
       const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
       const analytics = yield* AnalyticsService.AnalyticsService;
@@ -3450,6 +3452,10 @@ export const layerWsRpc = (
             }),
           };
         }),
+        [WS_METHODS.gentleProfilesList]: (input) => gentleProfiles.list(input),
+        [WS_METHODS.gentleProfilesGet]: (input) => gentleProfiles.get(input),
+        [WS_METHODS.gentleProfilesApply]: (input) => gentleProfiles.apply(input),
+        [WS_METHODS.gentleProfilesClear]: (input) => gentleProfiles.clear(input),
         [WS_METHODS.mcpAppsCallTool]: (input) => mcpAppRequests.callTool(input),
         [WS_METHODS.mcpAppsToolInfo]: (input) => mcpAppRequests.toolInfo(input),
         [WS_METHODS.mcpAppsUpdateModelContext]: (input) => mcpAppRequests.updateModelContext(input),

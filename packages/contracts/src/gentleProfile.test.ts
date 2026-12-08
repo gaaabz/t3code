@@ -9,6 +9,8 @@ import {
   GentleProfileClearResult,
   GentleProfileErrorCode,
   GentleProfileListResult,
+  GentleProfileThreadApplyResult,
+  GentleProfileThreadListResult,
 } from "./gentleProfile.ts";
 
 const decode = <S extends Schema.Top>(schema: S) =>
@@ -120,5 +122,20 @@ describe("gentle profile contracts", () => {
       profileName: "fast",
       mode: "default",
     });
+  });
+
+  it("tells a client why a thread has no profile surface, without a failure code", () => {
+    for (const reason of ["unsupported_provider", "session_not_running"]) {
+      expect(decode(GentleProfileThreadListResult)({ status: "unavailable", reason })).toEqual({
+        status: "unavailable",
+        reason,
+      });
+      expect(decode(GentleProfileThreadApplyResult)({ status: "unavailable", reason }).status).toBe(
+        "unavailable",
+      );
+    }
+    expect(() =>
+      decode(GentleProfileThreadListResult)({ status: "unavailable", reason: "unknown_profile" }),
+    ).toThrow();
   });
 });

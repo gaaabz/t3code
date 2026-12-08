@@ -3,7 +3,7 @@
 // clients so web/desktop/mobile can display it without touching the host
 // filesystem.
 import * as Schema from "effect/Schema";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /** A profile name as known by gentle-pi's profiles store. */
 export const GentleProfileName = TrimmedNonEmptyString;
@@ -112,3 +112,60 @@ export const GentleProfileListResult = Schema.Union([
   GentleProfileFailure,
 ]);
 export type GentleProfileListResult = typeof GentleProfileListResult.Type;
+
+export const GentleProfileUnavailableReason = Schema.Literals([
+  "unsupported_provider",
+  "session_not_running",
+]);
+export type GentleProfileUnavailableReason = typeof GentleProfileUnavailableReason.Type;
+
+export const GentleProfileUnavailable = Schema.Struct({
+  status: Schema.Literal("unavailable"),
+  reason: GentleProfileUnavailableReason,
+});
+export type GentleProfileUnavailable = typeof GentleProfileUnavailable.Type;
+
+export const GentleProfileThreadInput = Schema.Struct({ threadId: ThreadId });
+export type GentleProfileThreadInput = typeof GentleProfileThreadInput.Type;
+
+export const GentleProfileApplyThreadInput = Schema.Struct({
+  threadId: ThreadId,
+  ...GentleProfileApplyInput.fields,
+});
+export type GentleProfileApplyThreadInput = typeof GentleProfileApplyThreadInput.Type;
+
+export const GentleProfileThreadListResult = Schema.Union([
+  ...GentleProfileListResult.members,
+  GentleProfileUnavailable,
+]);
+export type GentleProfileThreadListResult = typeof GentleProfileThreadListResult.Type;
+
+export const GentleProfileThreadBindingResult = Schema.Union([
+  ...GentleProfileBindingResult.members,
+  GentleProfileUnavailable,
+]);
+export type GentleProfileThreadBindingResult = typeof GentleProfileThreadBindingResult.Type;
+
+export const GentleProfileThreadApplyResult = Schema.Union([
+  ...GentleProfileApplyResult.members,
+  GentleProfileUnavailable,
+]);
+export type GentleProfileThreadApplyResult = typeof GentleProfileThreadApplyResult.Type;
+
+export const GentleProfileThreadClearResult = Schema.Union([
+  ...GentleProfileClearResult.members,
+  GentleProfileUnavailable,
+]);
+export type GentleProfileThreadClearResult = typeof GentleProfileThreadClearResult.Type;
+
+export class GentleProfileRequestError extends Schema.TaggedError<GentleProfileRequestError>()(
+  "GentleProfileRequestError",
+  {
+    threadId: ThreadId,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return `Failed to reach the gentle profile surface for thread ${this.threadId}.`;
+  }
+}
