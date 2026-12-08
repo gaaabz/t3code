@@ -1,7 +1,9 @@
 import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { msg } from "gt-react";
 
 import { toastManager } from "../components/ui/toast";
+import { m } from "../i18n/messages";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -27,7 +29,7 @@ export function useReloadThreadSession() {
     const { environmentId, threadId } = target;
     const loadingToast = toastManager.add({
       type: "loading",
-      title: "Reloading agent session…",
+      title: m(msg("Reloading agent session…")),
       timeout: 0,
     });
     const reloaded = await reloadSession({ environmentId, input: { threadId } }).finally(() =>
@@ -41,11 +43,11 @@ export function useReloadThreadSession() {
     }
     toastManager.add(
       outcome === "reloaded"
-        ? { type: "success", title: "Agent session reloaded" }
+        ? { type: "success", title: m(msg("Agent session reloaded")) }
         : {
             type: "success",
-            title: "Agent session will restart",
-            description: "Your next message starts a fresh session.",
+            title: m(msg("Agent session will restart")),
+            description: m(msg("Your next message starts a fresh session.")),
           },
     );
     if (target.cwd === null) return;

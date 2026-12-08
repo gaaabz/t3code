@@ -23058,8 +23058,8 @@
   "e7099a2abf7a2773": "tts texto a voz hablar leer en voz alta voz reproducción Grok OpenRouter ElevenLabs",
   "e8a8c0ba8041249a": "Could not reload the agent session",
   "5ff685fcd9b16fc3": "Reload agent session",
-  "18f534b13191636d": "Remove from grid",
-  "8a1422be5c0aaba9": "Add to grid",
+  "18f534b13191636d": "Quitar de la cuadrícula",
+  "8a1422be5c0aaba9": "Añadir a la cuadrícula",
   "5334795807ac90a7": [["label"], ": ", ["percent"], "% used"],
   "8b247a942a8ecfd8": [" · resets in ", ["duration"]],
   "9f6c523d5c8281ea": "In progress",
@@ -23132,5 +23132,30 @@
   "e12cbbb008986d8e": "Actualizar perfiles",
   "e4f1b11069844c31": "Gentle está aplicando otro cambio de perfil. Inténtalo de nuevo en un momento.",
   "9379375d255aefaa": "Los perfiles de Gentle no están disponibles en esta sesión de Pi. Comprueba que gentle-pi esté instalado y actualizado e inténtalo de nuevo.",
-  "b055f87f097b4503": "Gentle rechazó esta solicitud."
+  "b055f87f097b4503": "Gentle rechazó esta solicitud.",
+  "8c4bbc57734415c0": "Recargando la sesión del agente…",
+  "83d5387f593f29fd": "Sesión del agente recargada",
+  "7b06795fd898744c": "Tu próximo mensaje inicia una sesión nueva.",
+  "c0fca3acb757cf43": ["Abrir ", ["name"], " en pantalla completa"],
+  "02890d00d1bf183a": "Este dibujo está vacío.",
+  "db06d8c2358c9339": "Este archivo no es un dibujo de Excalidraw válido. Muestra el código fuente de Excalidraw para inspeccionarlo.",
+  "6fa018797ba491e2": "Este archivo no es un dibujo de Excalidraw válido.",
+  "7ebcd447362b93bc": [
+    "Dibujo ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ampliado"
+  ],
+  "da9ea5b042584463": "Nuevo chat",
+  "96f7061f0063ea44": "Abrir vista completa",
+  "b255bf9e9264f659": "Este borrador ya no está disponible.",
+  "70488563117c39f9": "Este hilo fue eliminado.",
+  "01447c9fa5d431e8": "Cuadrícula",
+  "c4dbc383f5544b7e": "Ordenar automáticamente",
+  "6e46dc30f2cfe1d5": "Aún no hay hilos en la cuadrícula.",
+  "3012b054473fa1df": "Inicia uno con \"Nuevo chat\", o haz clic derecho en un hilo de la barra lateral y elige \"Añadir a la cuadrícula\".",
+  "f340a92b5587c8e5": "La cuadrícula está llena",
+  "879c4fb58af47cf1": ["La cuadrícula admite hasta ", ["max"], " hilos. Quita uno primero."]
 }

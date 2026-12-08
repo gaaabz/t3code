@@ -1,5 +1,6 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useNavigate } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { LayoutGridIcon, Maximize2Icon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { GridLayout, getCompactor } from "react-grid-layout";
@@ -56,6 +57,7 @@ function ThreadGridTileView({
   active: boolean;
   highlightActive: boolean;
 }) {
+  const gt = useGT();
   const navigate = useNavigate();
   const threadRef = scopeThreadRef(tile.environmentId, tile.threadId);
   const shell = useQuietThreadShell(threadRef);
@@ -98,13 +100,13 @@ function ThreadGridTileView({
         className="flex h-8 shrink-0 cursor-grab items-center gap-1 border-b border-border/60 pr-1 pl-3 active:cursor-grabbing"
       >
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-          {isDraft ? "New chat" : shell?.title || "Thread"}
+          {isDraft ? <T>New chat</T> : shell?.title || <T>Thread</T>}
         </span>
         <Button
           data-grid-no-drag
           size="icon-xs"
           variant="ghost-muted"
-          aria-label="Open full view"
+          aria-label={gt`Open full view`}
           onClick={() =>
             void (draftId !== null
               ? navigate({ to: "/draft/$draftId", params: { draftId } })
@@ -120,7 +122,7 @@ function ThreadGridTileView({
           data-grid-no-drag
           size="icon-xs"
           variant="ghost-muted"
-          aria-label="Remove from grid"
+          aria-label={gt`Remove from grid`}
           onClick={() => useThreadGridStore.getState().removeTile(tile.key)}
         >
           <XIcon />
@@ -129,7 +131,11 @@ function ThreadGridTileView({
       <div className="relative flex min-h-0 flex-1">
         {draftLost || deleted ? (
           <div className="m-auto text-sm text-muted-foreground">
-            {draftLost ? "This draft is no longer available." : "This thread was deleted."}
+            {draftLost ? (
+              <T>This draft is no longer available.</T>
+            ) : (
+              <T>This thread was deleted.</T>
+            )}
           </div>
         ) : (
           <BackgroundThreadContext value={!active}>
@@ -184,7 +190,9 @@ export function ThreadGrid() {
     <SidebarInset className="h-svh min-h-0 overflow-hidden md:h-dvh">
       <div className="drag-region flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 border-b border-border px-4 wco:pr-(--workspace-native-controls-inset)">
         <LayoutGridIcon className="size-4 text-muted-foreground" />
-        <span className="text-sm font-medium">Grid</span>
+        <span className="text-sm font-medium">
+          <T>Grid</T>
+        </span>
         <div className="ml-auto" />
         <div className="hidden h-full [-webkit-app-region:no-drag] md:flex">
           <PrimaryEnvironmentUsageStrip />
@@ -197,16 +205,20 @@ export function ThreadGrid() {
           disabled={tiles.length === 0}
           onClick={() => useThreadGridStore.getState().arrange()}
         >
-          Auto-arrange
+          <T>Auto-arrange</T>
         </Button>
       </div>
       <div ref={containerRef} className="relative min-h-0 flex-1">
         {tiles.length === 0 ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-center text-sm text-muted-foreground">
-            <span>No threads in the grid yet.</span>
             <span>
-              Start one with "New chat", or right-click a thread in the sidebar and choose "Add to
-              grid".
+              <T>No threads in the grid yet.</T>
+            </span>
+            <span>
+              <T>
+                Start one with "New chat", or right-click a thread in the sidebar and choose "Add to
+                grid".
+              </T>
             </span>
           </div>
         ) : size.width > 0 ? (

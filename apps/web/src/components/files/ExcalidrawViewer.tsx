@@ -2,6 +2,7 @@ import "@excalidraw/excalidraw/index.css";
 
 import { Excalidraw, exportToSvg, restore } from "@excalidraw/excalidraw";
 import type { ThemeAppearance } from "@t3tools/shared/themePalettes";
+import { T, useGT, Var } from "gt-react";
 import { Maximize2Icon, XIcon } from "lucide-react";
 import { use, useRef, useState } from "react";
 
@@ -72,12 +73,15 @@ export default function ExcalidrawViewer(props: {
 }) {
   const drawing = use(loadDrawing(props.text, props.theme));
   const [expanded, setExpanded] = useState(false);
+  const gt = useGT();
   if (drawing.status !== "ready") {
     return (
       <div role="alert" className="p-6 text-xs text-muted-foreground">
-        {drawing.status === "empty"
-          ? "This drawing is empty."
-          : "This file is not a valid Excalidraw drawing. Show Excalidraw source to inspect it."}
+        {drawing.status === "empty" ? (
+          <T>This drawing is empty.</T>
+        ) : (
+          <T>This file is not a valid Excalidraw drawing. Show Excalidraw source to inspect it.</T>
+        )}
       </div>
     );
   }
@@ -86,7 +90,7 @@ export default function ExcalidrawViewer(props: {
       <div className="group/excalidraw relative mx-auto w-fit max-w-full">
         <button
           type="button"
-          aria-label={`Open ${props.name} full screen`}
+          aria-label={gt`Open ${{ name: props.name }} full screen`}
           className="block max-w-full cursor-zoom-in overflow-hidden rounded-lg ring-1 ring-border/70"
           onClick={() => setExpanded(true)}
         >
@@ -102,7 +106,7 @@ export default function ExcalidrawViewer(props: {
             <TooltipTrigger
               render={
                 <Button
-                  aria-label="Open full screen"
+                  aria-label={gt`Open full screen`}
                   size="icon-xs"
                   variant="glass"
                   onClick={() => setExpanded(true)}
@@ -111,7 +115,9 @@ export default function ExcalidrawViewer(props: {
             >
               <Maximize2Icon className="size-3.5" />
             </TooltipTrigger>
-            <TooltipPopup side="left">Open full screen</TooltipPopup>
+            <TooltipPopup side="left">
+              <T>Open full screen</T>
+            </TooltipPopup>
           </Tooltip>
         </div>
       </div>
@@ -136,15 +142,18 @@ export function ExcalidrawFloatingDrawing(props: {
 }) {
   const drawing = use(loadDrawing(props.text, props.theme));
   const [expanded, setExpanded] = useState(false);
+  const gt = useGT();
   if (drawing.status !== "ready") {
     return (
       <div
         role="alert"
         className="flex size-full items-center justify-center p-4 text-center text-xs text-muted-foreground"
       >
-        {drawing.status === "empty"
-          ? "This drawing is empty."
-          : "This file is not a valid Excalidraw drawing."}
+        {drawing.status === "empty" ? (
+          <T>This drawing is empty.</T>
+        ) : (
+          <T>This file is not a valid Excalidraw drawing.</T>
+        )}
       </div>
     );
   }
@@ -152,7 +161,7 @@ export function ExcalidrawFloatingDrawing(props: {
     <>
       <button
         type="button"
-        aria-label={`Open ${props.name} full screen`}
+        aria-label={gt`Open ${{ name: props.name }} full screen`}
         className="block size-full cursor-zoom-in"
         onClick={() => setExpanded(true)}
       >
@@ -183,6 +192,7 @@ function ExcalidrawDialog(props: {
   readonly onClose: () => void;
 }) {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const gt = useGT();
   const { scene } = props;
   return (
     <Dialog open onOpenChange={(open) => !open && props.onClose()}>
@@ -193,11 +203,15 @@ function ExcalidrawDialog(props: {
         className="row-start-1"
         initialFocus={closeButtonRef}
       >
-        <DialogTitle className="sr-only">Expanded {props.name} drawing</DialogTitle>
+        <DialogTitle className="sr-only">
+          <T>
+            Expanded <Var>{props.name}</Var> drawing
+          </T>
+        </DialogTitle>
         <div className="relative w-[92vw]">
           <Button
             ref={closeButtonRef}
-            aria-label="Close"
+            aria-label={gt`Close`}
             size="icon-xs"
             variant="media-close"
             className="absolute right-0 -top-10 z-20"

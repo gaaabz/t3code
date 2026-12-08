@@ -24611,5 +24611,30 @@
   "e12cbbb008986d8e": "Refresh profiles",
   "e4f1b11069844c31": "Gentle is applying another profile change. Try again in a moment.",
   "9379375d255aefaa": "Gentle profiles aren't available in this Pi session. Check that gentle-pi is installed and up to date, then try again.",
-  "b055f87f097b4503": "Gentle rejected this request."
+  "b055f87f097b4503": "Gentle rejected this request.",
+  "8c4bbc57734415c0": "Reloading agent session…",
+  "83d5387f593f29fd": "Agent session reloaded",
+  "7b06795fd898744c": "Your next message starts a fresh session.",
+  "c0fca3acb757cf43": ["Open ", ["name"], " full screen"],
+  "02890d00d1bf183a": "This drawing is empty.",
+  "db06d8c2358c9339": "This file is not a valid Excalidraw drawing. Show Excalidraw source to inspect it.",
+  "6fa018797ba491e2": "This file is not a valid Excalidraw drawing.",
+  "7ebcd447362b93bc": [
+    "Expanded ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " drawing"
+  ],
+  "da9ea5b042584463": "New chat",
+  "96f7061f0063ea44": "Open full view",
+  "b255bf9e9264f659": "This draft is no longer available.",
+  "70488563117c39f9": "This thread was deleted.",
+  "01447c9fa5d431e8": "Grid",
+  "c4dbc383f5544b7e": "Auto-arrange",
+  "6e46dc30f2cfe1d5": "No threads in the grid yet.",
+  "3012b054473fa1df": "Start one with \"New chat\", or right-click a thread in the sidebar and choose \"Add to grid\".",
+  "f340a92b5587c8e5": "Grid is full",
+  "879c4fb58af47cf1": ["The grid holds up to ", ["max"], " threads. Remove one first."]
 }

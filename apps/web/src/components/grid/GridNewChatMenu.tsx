@@ -1,5 +1,6 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { T } from "gt-react";
 import { PlusIcon } from "lucide-react";
 
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
@@ -36,7 +37,7 @@ export function GridNewChatMenu() {
         render={<Button className="[-webkit-app-region:no-drag]" size="xs" variant="ghost-muted" />}
       >
         <PlusIcon />
-        New chat
+        <T>New chat</T>
       </MenuTrigger>
       <MenuPopup align="end" width="content">
         {choices.map((project) => (
