@@ -21,6 +21,7 @@ import { T } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
+import { ThreadDetailsGentleProfile } from "./ThreadDetailsGentleProfile";
 import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
@@ -214,6 +215,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           repositories: offersGit && density !== "essential" && visible.repositories,
         };
         const blocks: Record<ThreadDetailsBlockId, ReactNode> = {
+          gentleProfile:
+            props.isServerThread && !props.draftId && visible.gentleProfile ? (
+              <ThreadDetailsGentleProfile
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+              />
+            ) : null,
           environment: show.environment ? (
             <BranchToolbar
               layout="panel"

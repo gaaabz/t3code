@@ -22800,5 +22800,51 @@
   "cae9a2562d292fb2": "Removed when you sign out of T3 Connect or switch accounts.",
   "d26940b4c84bc412": "Could not pair directly",
   "cf60d69dc03bf548": "This route changed or was removed while pairing.",
-  "7fb949a3145125c8": "Pairing…"
+  "7fb949a3145125c8": "Pairing…",
+  "cc580deec4e2bcd4": "No profile",
+  "66e698d5ce8c1e1a": "Gentle profile",
+  "e48451965ccf7ba5": ["Gentle profile: ", ["profile"]],
+  "e36fb9d52e3a2f33": "Apply profile to",
+  "2ab3ec6a80ccf5a5": "Loading profiles…",
+  "c1862ee72e1eee95": "No profiles found",
+  "59832ae6f83be40d": "Clear profile",
+  "2132a271f96567bb": "This session",
+  "6b4c85734cdb3604": "Make default for new sessions",
+  "752cf706ffea4f6b": "You don't have permission to operate threads in this environment.",
+  "cf9bdb03e3371a6f": "Applying profile…",
+  "221247700f562dc2": "Clearing profile…",
+  "a586c2c751bc55c2": "The Pi session isn't running. Send a message in this thread to start it, then try again.",
+  "1c36b400bae55130": "This thread's provider doesn't support Gentle profiles.",
+  "a3e214c22ce332b5": "Couldn't reach the server. Try again.",
+  "1ac3ae685eca3afd": [
+    "Applied ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " as the default for new sessions."
+  ],
+  "f7791014c77898e8": [
+    "Applied ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " to this session."
+  ],
+  "7225316bac857258": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " was not applied."
+  ],
+  "c3071643f67cd8bb": "Profile cleared.",
+  "4bef465ff96676b7": "There was no profile to clear.",
+  "9031881195b1a32a": "The profile was not cleared.",
+  "1b443be04a10c77e": "That profile no longer exists. Refresh the list to see what is available.",
+  "e12cbbb008986d8e": "Refresh profiles",
+  "e4f1b11069844c31": "Gentle is applying another profile change. Try again in a moment.",
+  "9379375d255aefaa": "Gentle profiles aren't available in this Pi session. Check that gentle-pi is installed and up to date, then try again.",
+  "b055f87f097b4503": "Gentle rejected this request."
 }

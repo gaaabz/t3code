@@ -3,6 +3,7 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
   ThreadId,
   type AuthSessionState,
   type ScopedThreadRef,
@@ -22,6 +23,7 @@ const state = vi.hoisted(() => ({
   pullRequests: [] as unknown[],
   configLoaded: true,
   hasServerThread: true,
+  piThread: false,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
 }));
@@ -78,6 +80,8 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
           worktreePath: state.folder,
           branch: null,
           runtime: null,
+          modelSelection: { instanceId: "pi" },
+          source: { gentleProfileBinding: { state: "bound", profileName: "dev" } },
           pullRequests: state.pullRequests,
         };
   return {
@@ -103,7 +107,9 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
                 EnvironmentId.make("environment"),
                 {
                   scratchWorkspaceRoot: SCRATCH_ROOT,
-                  environment: { capabilities: { pullRequests: true } },
+                  environment: {
+                    capabilities: { pullRequests: true, gentleProfiles: state.piThread },
+                  },
                 },
               ],
             ]
@@ -111,6 +117,16 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
       )) as never,
   };
 });
+vi.mock(import("~/state/environments"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useEnvironmentProviders: (() =>
+    new Map([
+      [
+        EnvironmentId.make("environment"),
+        [{ instanceId: "pi", driver: ProviderDriverKind.make(state.piThread ? "pi" : "codex") }],
+      ],
+    ])) as never,
+}));
 vi.mock(import("~/state/session"), async (importOriginal) => {
   const actual = await importOriginal();
   const session = Atom.make(
@@ -191,6 +207,7 @@ function setup(input: {
   pullRequests?: ThreadPullRequestLink[];
   configLoaded?: boolean;
   hasServerThread?: boolean;
+  piThread?: boolean;
   repo?: { currentBranch: string; refs: readonly VcsRef[] };
   workingTree?: { insertions: number; deletions: number };
   draftId?: DraftId;
@@ -200,6 +217,7 @@ function setup(input: {
   state.folder = input.folder;
   state.pullRequests = input.pullRequests ?? [];
   state.hasServerThread = input.hasServerThread ?? true;
+  state.piThread = input.piThread ?? false;
   state.statusAtom = input.repo
     ? Atom.make(
         AsyncResult.success({
@@ -407,4 +425,21 @@ it("names the Changes row's line counts in words for screen readers", async () =
 
   const changes = page.getByRole("button", { name: /^Changes/ });
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
+});
+
+it.each([
+  { piThread: true, offered: true },
+  { piThread: false, offered: false },
+])("offers the Gentle profile section only on Pi threads: %o", async ({ piThread, offered }) => {
+  using fixture = setup({ workspaceRoot: "/work/repo", folder: "/work/repo", piThread });
+
+  await using screen = await render(<Panel fixture={fixture} />);
+
+  const heading = screen.getByRole("heading", { name: "Gentle profile" });
+  if (offered) {
+    await expect.element(heading).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Gentle profile: dev" })).toBeVisible();
+  } else {
+    await expect.element(heading).not.toBeInTheDocument();
+  }
 });

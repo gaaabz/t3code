@@ -23086,5 +23086,51 @@
   "cae9a2562d292fb2": "Se elimina cuando cierras sesión en T3 Connect o cambias de cuenta.",
   "d26940b4c84bc412": "No se pudo emparejar directamente",
   "cf60d69dc03bf548": "Esta ruta se modificó o se eliminó durante el emparejamiento.",
-  "7fb949a3145125c8": "Emparejando…"
+  "7fb949a3145125c8": "Emparejando…",
+  "cc580deec4e2bcd4": "Sin perfil",
+  "66e698d5ce8c1e1a": "Perfil de Gentle",
+  "e48451965ccf7ba5": ["Perfil de Gentle: ", ["profile"]],
+  "e36fb9d52e3a2f33": "Aplicar el perfil a",
+  "2ab3ec6a80ccf5a5": "Cargando perfiles…",
+  "c1862ee72e1eee95": "No se encontraron perfiles",
+  "59832ae6f83be40d": "Quitar perfil",
+  "2132a271f96567bb": "Esta sesión",
+  "6b4c85734cdb3604": "Usar como predeterminado en sesiones nuevas",
+  "752cf706ffea4f6b": "No tienes permiso para operar hilos en este entorno.",
+  "cf9bdb03e3371a6f": "Aplicando perfil…",
+  "221247700f562dc2": "Quitando perfil…",
+  "a586c2c751bc55c2": "La sesión de Pi no está en ejecución. Envía un mensaje en este hilo para iniciarla y vuelve a intentarlo.",
+  "1c36b400bae55130": "El proveedor de este hilo no admite perfiles de Gentle.",
+  "a3e214c22ce332b5": "No se pudo conectar con el servidor. Inténtalo de nuevo.",
+  "1ac3ae685eca3afd": [
+    "Se aplicó ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " como predeterminado para las sesiones nuevas."
+  ],
+  "f7791014c77898e8": [
+    "Se aplicó ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " a esta sesión."
+  ],
+  "7225316bac857258": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " no se aplicó."
+  ],
+  "c3071643f67cd8bb": "Perfil quitado.",
+  "4bef465ff96676b7": "No había ningún perfil que quitar.",
+  "9031881195b1a32a": "No se quitó el perfil.",
+  "1b443be04a10c77e": "Ese perfil ya no existe. Actualiza la lista para ver los disponibles.",
+  "e12cbbb008986d8e": "Actualizar perfiles",
+  "e4f1b11069844c31": "Gentle está aplicando otro cambio de perfil. Inténtalo de nuevo en un momento.",
+  "9379375d255aefaa": "Los perfiles de Gentle no están disponibles en esta sesión de Pi. Comprueba que gentle-pi esté instalado y actualizado e inténtalo de nuevo.",
+  "b055f87f097b4503": "Gentle rechazó esta solicitud."
 }
