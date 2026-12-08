@@ -65,6 +65,7 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { GentleProfileBinding } from "./gentleProfile.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -585,6 +586,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   title: TrimmedNonEmptyString,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
+  /** Gentle-ai profile bound to the Pi session behind this thread; gentle-pi owns the truth, this only reports it. */
+  gentleProfileBinding: Schema.optional(Schema.NullOr(GentleProfileBinding)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   branch: Schema.NullOr(GitRefName),
@@ -2607,6 +2610,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   title: Schema.String,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
+  /** Gentle-ai profile bound to the Pi session behind this thread; gentle-pi owns the truth, this only reports it. */
+  gentleProfileBinding: Schema.optional(Schema.NullOr(GentleProfileBinding)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   branch: Schema.NullOr(GitRefName),

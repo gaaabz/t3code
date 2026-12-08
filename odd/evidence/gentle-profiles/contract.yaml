@@ -1,0 +1,144 @@
+feature: gentle-profiles
+title: "Gentle profiles: select a gentle-ai profile for a Pi thread and show it in thread details"
+type: feature
+type_reason: "New behavior requested: expose gentle-pi's profile selection and display in T3 Code, which the brief says does not exist there yet («Quiero tener en t3 las opciones que se tienen en gentle-shell/gentle-ai desde pi-agent»)"
+source: "prompt"
+objective: "For Pi threads in T3 Code, users can pick a gentle-ai profile (the equivalent of pi-agent's /gentle:profile) via gentle-pi's desktop RPC and see which profile the thread is using in the thread details panel, with binding state traveling over the wire to web, desktop, and mobile clients."
+door: one-way
+door_reason: "Touches contracts others consume: the brief requires adding wire slots in packages/contracts for profile list/binding (consumed by web, desktop, and mobile) and calls into gentle-pi's RPC surface consumed by gentle-pi itself (T3 never reimplements profile logic, authority stays in gentle-pi)."
+needs_info: []
+behavior:
+  - 'Opening a Pi thread''s details panel shows the gentle-ai profile currently bound to that thread, when one is bound; when gentle-pi exposes no binding or is unavailable, the panel shows an explicit "no profile / unavailable" state'
+  - "From the thread UI the user can open a profile selector listing the profiles gentle-pi reports as available"
+  - 'Choosing a profile and confirming applies it via gentle-pi''s apply_profile RPC with the selected mode ("default" or "session"); if gentle-pi requests a confirmation, T3 relays that confirmation flow'
+  - "After a successful apply, the details panel immediately shows the newly applied profile (via the profile_applied event or fresh get_profile_binding), without needing a page reload or new turn"
+  - "Errors from gentle-pi surface as actionable UI feedback: unknown_profile (stale list → refresh), profile_apply_busy, profiles_unavailable, invalid_request; the selector stays usable after an error"
+  - "The profile selection and its display work on both local sessions and remote/relay connections (binding metadata travels over the wire, not read from local disk by the client)"
+  - "Desktop clients get the same behavior (shared logic in client-runtime/contracts; no web-only implementation)"
+  - "The act of selecting a profile does not disrupt the running thread state (no checkpoint or turn loss beyond what apply_profile itself does)"
+  - "All new user-facing copy exists in the web and mobile translation files, no hardcoded strings"
+  - "The apply flow degrades gracefully when the provider thread is not a Pi agent thread: the profile control is not offered (or explains why it is unavailable)"
+acceptance_criteria:
+  - id: AC1
+    given: "A Pi thread with a gentle-ai profile bound"
+    when: "The user opens the thread details panel"
+    then: "The panel shows the name/profile of the bound gentle-ai profile"
+    journey: false
+  - id: AC2
+    given: "A Pi thread whose gentle-pi binding is absent or gentle-pi is unavailable"
+    when: "The user opens the thread details panel"
+    then: 'The panel shows an explicit "no profile / unavailable" state instead of hiding the entry silently'
+    journey: false
+  - id: AC3
+    given: "A Pi thread open in the thread UI"
+    when: "The user opens the profile selector"
+    then: "It lists the profiles gentle-pi reports as available"
+    journey: false
+  - id: AC4
+    given: "A profile selected in the selector, with a mode chosen"
+    when: "The user confirms the apply"
+    then: 'T3 calls gentle-pi''s apply_profile RPC with the chosen profile and mode "default" or "session"; if gentle-pi requires a confirmation, T3 relays it to the user exactly rather than auto-confirming'
+    journey: false
+  - id: AC5
+    given: "apply_profile succeeded"
+    when: "The profile_applied event arrives or the client refetches get_profile_binding"
+    then: "The details panel immediately shows the newly applied profile without a page reload or a new turn"
+    journey: false
+  - id: AC6
+    given: "gentle-pi returns unknown_profile, profile_apply_busy, profiles_unavailable, or invalid_request"
+    when: "The apply fails"
+    then: "The UI shows actionable feedback for the specific error (e.g. stale list → refresh) and the selector remains usable"
+    journey: false
+  - id: AC7
+    given: "A local session and a remote/relay connection to the same server"
+    when: "The user views or selects the profile for a Pi thread"
+    then: "Both work, because binding metadata travels over the wire and the client does not read profiles.json from local disk"
+    journey: false
+  - id: AC8
+    given: "The web UI and the desktop client"
+    when: "The user uses the profile selector or views the binding"
+    then: "Both get the same behavior, built on shared logic in client-runtime/contracts rather than a web-only implementation"
+    journey: false
+  - id: AC9
+    given: "A Pi thread with an agent turn in flight"
+    when: "The user applies a profile"
+    then: "The thread state is not disrupted beyond what apply_profile itself does (no checkpoint or turn loss)"
+    journey: false
+  - id: AC10
+    given: "Any new user-facing copy"
+    when: "The UI renders"
+    then: "The string comes from the web and mobile translation files; no hardcoded strings"
+    journey: false
+  - id: AC11
+    given: "A thread whose provider thread is not a Pi agent thread"
+    when: "The user looks for the profile control"
+    then: "The control is not offered, or the UI explains why it is unavailable, instead of erroring"
+    journey: false
+constraints:
+  - "T3 never reimplements profile parsing, validation, defaults, or switching authority; it always delegates to gentle-pi's desktop RPC"
+  - 'The UI must make the difference between mode "default" (persistent default, affects future threads) and mode "session" (only this thread) explicit, or users will silently change their global default'
+  - "If gentle-pi requests a confirmation token for apply_profile, T3 relays it exactly rather than auto-confirming"
+  - "Profile selection and display must work over local and remote/relay connections; binding metadata travels over the wire"
+  - "Shared logic lives in client-runtime/contracts so web, desktop, and mobile follow; no web-only implementation"
+  - "Non-Pi providers (Codex, Claude Code, etc.) are out: gentle-ai is Pi-specific"
+tasks:
+  - id: T1
+    title: "Wire slots and provider-pi bridge to gentle-pi's profiles RPC"
+    description: "Add the wire contracts for gentle profile list and per-thread binding state (thread entity or ModelSelection slot per the resolved ambiguity), and bridge packages/provider-pi to gentle-pi's desktop RPC (gentle:desktop:profiles-service): forward binding state and profile_applied events upward, and carry apply_profile calls down. Verify the Pi extension side of /gentle:profile availability under T3's injected extension."
+    affected_paths:
+      - "packages/contracts/src/modelSelection.ts"
+      - "packages/contracts/src/orchestrationV2.ts"
+      - "packages/provider-pi/src/server/adapter.ts"
+      - "packages/provider-pi/src/server/mcpInjection.ts"
+      - "packages/provider-pi/src/server/mcpExtensionSource.ts"
+    verify: ["fmt", "lint", "types", "changed"]
+  - id: T2
+    title: "Server-side surface in apps/server"
+    description: "Expose the profile actions and binding state as service methods on the server (reachable per repo conventions, not inline handler code), route apply_profile requests to the provider-pi bridge, serialize profile_applied changes into client events, and cover the sync path so mid-thread binding changes reach clients."
+    affected_paths:
+      - "apps/server"
+    verify: ["fmt", "lint", "types", "changed"]
+  - id: T3
+    title: "Web UI: profile display and selector in thread details"
+    description: 'Show the active gentle profile in ThreadDetailsPanel (including the explicit "no profile / unavailable" state), add the profile selector with mode choice and confirmation relay, surface gentle-pi errors with the actionable strings, refresh the list after unknown_profile/stale-list changes, and degrade gracefully for non-Pi threads.'
+    affected_paths:
+      - "apps/web/src/components/chat/ThreadDetailsPanel.tsx"
+      - "apps/web/src/components/ChatView.tsx"
+      - "apps/web/src/i18n/translations"
+    verify: ["fmt", "lint", "types", "changed", "i18n"]
+  - id: T4
+    title: "Desktop parity and mobile translation parity"
+    description: "Make the desktop Electron shell deliver the same selector and display through the shared web UI with IPC/permission parity for the gentle-pi RPC; update mobile translation files so any mobile profile-binding display introduced with this feature has no hardcoded strings (display-only parity per the resolved ambiguity)."
+    affected_paths:
+      - "apps/desktop"
+      - "apps/mobile/src/i18n/translations"
+      - "packages/client-runtime"
+    verify: ["fmt", "lint", "types", "changed", "i18n"]
+technical_refs:
+  - "gentle-pi desktop RPC: apply_profile { profile, mode: \"default\"|\"session\", confirmation? } at C:\\Users\\Gabo\\.pi\\agent\\npm\\node_modules\\gentle-pi\\lib\\desktop-rpc-profiles.ts:12"
+  - "gentle-pi binding RPCs: get_profile_binding / clear_profile_binding (lib/desktop-rpc-profile-binding.ts:22) and event profile_applied"
+  - "gentle-pi service channel: gentle:desktop:profiles-service"
+  - "packages/provider-pi/src/server/adapter.ts:566-585 (Pi launched as pi --mode rpc child)"
+  - "packages/provider-pi/src/server/mcpInjection.ts:249 (launch assembly)"
+  - "apps/web/src/components/chat/ThreadDetailsPanel.tsx and the usage blob in apps/web/src/components/ChatView.tsx:4232-4237"
+  - "packages/contracts/src/modelSelection.ts:9-16 and orchestrationV2.ts:502-512 (wire slot candidates)"
+  - "Profile list lives in pi configHome profiles.json"
+assumptions:
+  - "Mid-thread binding changes flow to clients by:UIControlEvent of profile_applied events rather than only per-turn updates (the brief lists both the event and a fresh get_profile_binding as acceptable)"
+  - "Discovering whether gentle-pi already exposes a list-profiles RPC is a build-time task inside T1, not a blocker for writing criteria (the brief keeps the acceptance 'profiles gentle-pi reports as available' agnostic)"
+ambiguities:
+  - "Wire placement: ModelSelection.options or a sibling field on the thread entity in orchestrationV2.ts?"
+  - "Does gentle-pi expose an RPC to list available profiles, or must T3 read profiles.json on the host (which implies deciding who owns the list)?"
+  - "Is display-only parity acceptable for the mobile details panel in v1?"
+  - "What is the UI retry story for profile_apply_busy (concurrent apply)?"
+  - "How often should the profile list be refreshed so stale lists from external profiles.json edits do not persist?"
+out_of_scope:
+  - "Reimplementing profile parsing, validation, defaults, or switching authority in T3"
+  - "Profile editing/creation UI (selecting existing profiles only)"
+  - "New gentle-pi features; a missing RPC (e.g. list profiles) is a discovery risk to resolve first, not a scope add"
+  - "Non-Pi providers (Codex, Claude Code, etc.)"
+symptom: ""
+steps: []
+expected: ""
+actual: ""
+environment: ""
