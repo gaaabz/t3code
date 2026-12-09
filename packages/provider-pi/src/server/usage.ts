@@ -1,8 +1,12 @@
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import type { ServerProviderUsageWindow } from "@t3tools/contracts";
+import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
+import { clampPercent } from "@t3tools/provider-core/server/usageLimits";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
   parseTimestampMs,
@@ -184,4 +188,79 @@ export function resolvePiSessionsDir(
     agentDir ? expandHomePath(agentDir, home) : path.join(home, ".pi", "agent"),
     "sessions",
   );
+}
+
+const GentleRateLimitWindow = Schema.Struct({
+  label: Schema.String,
+  usedPercent: Schema.Finite,
+  windowSeconds: Schema.Finite,
+  resetAt: Schema.NullOr(Schema.Finite),
+});
+const GentleRateLimit = Schema.Struct({
+  name: Schema.String,
+  windows: Schema.Array(Schema.Unknown),
+});
+const GentleRateLimitSnapshot = Schema.Struct({
+  provider: Schema.NonEmptyString,
+  status: Schema.Literals(["ok", "stale"]),
+  fetchedAt: Schema.Finite,
+  limits: Schema.Array(Schema.Unknown),
+});
+const GentleRateLimitEvent = Schema.Struct({ snapshots: Schema.Array(Schema.Unknown) });
+const decodeGentleRateLimitEvent = Schema.decodeUnknownOption(GentleRateLimitEvent);
+const decodeGentleSnapshot = Schema.decodeUnknownOption(GentleRateLimitSnapshot);
+const decodeGentleLimit = Schema.decodeUnknownOption(GentleRateLimit);
+const decodeGentleWindow = Schema.decodeUnknownOption(GentleRateLimitWindow);
+
+const DAY_SECONDS = 24 * 60 * 60;
+
+function gentleWindowKind(windowSeconds: number): ServerProviderUsageWindow["kind"] {
+  if (windowSeconds <= 0) return "other";
+  if (windowSeconds <= DAY_SECONDS) return "session";
+  if (windowSeconds <= 8 * DAY_SECONDS) return "weekly";
+  if (windowSeconds <= 40 * DAY_SECONDS) return "monthly";
+  return "other";
+}
+
+const isoFromMs = (ms: number) =>
+  Option.map(DateTime.make(ms), (value) => DateTime.formatIso(value));
+
+export function gentleRateLimitReport(data: unknown): ProviderUsageLimitsReport | undefined {
+  const event = decodeGentleRateLimitEvent(data);
+  if (Option.isNone(event)) return undefined;
+  const windows = new Map<string, ServerProviderUsageWindow>();
+  let checkedAtMs: number | undefined;
+  for (const rawSnapshot of event.value.snapshots) {
+    const snapshot = decodeGentleSnapshot(rawSnapshot);
+    if (Option.isNone(snapshot)) continue;
+    const { provider, fetchedAt } = snapshot.value;
+    for (const rawLimit of snapshot.value.limits) {
+      const limit = decodeGentleLimit(rawLimit);
+      if (Option.isNone(limit)) continue;
+      for (const rawWindow of limit.value.windows) {
+        const window = decodeGentleWindow(rawWindow);
+        if (Option.isNone(window)) continue;
+        const { label, usedPercent, windowSeconds, resetAt } = window.value;
+        const parts = [limit.value.name, label].filter((part) => part.trim().length > 0);
+        if (parts.length === 0) continue;
+        const resetsAt = resetAt === null ? Option.none<string>() : isoFromMs(resetAt);
+        const id = [provider, ...parts].join(":");
+        windows.set(id, {
+          id,
+          kind: gentleWindowKind(windowSeconds),
+          label: [provider, ...parts].join(" "),
+          providerIds: [provider],
+          usedPercent: clampPercent(usedPercent),
+          ...(Option.isSome(resetsAt) ? { resetsAt: resetsAt.value } : {}),
+          ...(windowSeconds > 0 ? { windowDurationMins: Math.round(windowSeconds / 60) } : {}),
+        });
+        checkedAtMs = Math.max(checkedAtMs ?? fetchedAt, fetchedAt);
+      }
+    }
+  }
+  if (windows.size === 0 || checkedAtMs === undefined) return undefined;
+  const checkedAt = isoFromMs(checkedAtMs);
+  return Option.isNone(checkedAt)
+    ? undefined
+    : { checkedAt: checkedAt.value, windows: [...windows.values()] };
 }

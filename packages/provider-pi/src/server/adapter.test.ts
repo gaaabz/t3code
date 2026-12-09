@@ -41,6 +41,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -2155,6 +2156,150 @@ describe("PiAdapterV2", () => {
       );
       assert.isUndefined(
         fake.allRequests().find((request) => request["streamingBehavior"] !== undefined),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  const openGentleUsage = Effect.fnUntraced(function* () {
+    const fake = yield* makeFakePi;
+    const reports = yield* Queue.unbounded<ProviderUsageLimitsReport>();
+    const adapter = yield* makePiAdapterV2({
+      instanceId: PI_INSTANCE_ID,
+      settings: { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
+      environment: MISSING_CLAUDE_HOME_ENVIRONMENT,
+      onUsageLimits: (report) => Queue.offer(reports, report).pipe(Effect.asVoid),
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fake.spawner));
+    const runtime = yield* adapter.openSession({
+      threadId: THREAD_ID,
+      providerSessionId: SESSION_ID,
+      modelSelection: modelSelection("default"),
+      runtimePolicy,
+    });
+    yield* runtime.ensureThread({
+      threadId: THREAD_ID,
+      modelSelection: modelSelection("default"),
+      runtimePolicy,
+    });
+    const frame = (payload: Record<string, unknown>) =>
+      fake.emit({
+        type: "extension_ui_request",
+        id: `usage:${JSON.stringify(payload).length}`,
+        method: "setWidget",
+        widgetKey: "gentle-desktop-rpc",
+        widgetLines: [JSON.stringify({ schema: GENTLE_DESKTOP_SCHEMA, ...payload })],
+      });
+    return { reports, frame };
+  });
+
+  it.effect("reports gentle-pi rate limit windows as usage limits", () =>
+    Effect.gen(function* () {
+      const { reports, frame } = yield* openGentleUsage();
+      yield* frame({
+        kind: "event",
+        seq: 1,
+        event: "rate_limit",
+        data: {
+          source: "response",
+          snapshots: [
+            {
+              provider: "anthropic",
+              status: "ok",
+              fetchedAt: Date.parse("2026-07-01T10:00:00.000Z"),
+              plan: "Max",
+              limits: [
+                {
+                  name: "Claude",
+                  limitReached: false,
+                  windows: [
+                    {
+                      label: "5h",
+                      usedPercent: 42.5,
+                      windowSeconds: 18_000,
+                      resetAt: Date.parse("2026-07-01T15:00:00.000Z"),
+                    },
+                    { label: "7d", usedPercent: 180, windowSeconds: 604_800, resetAt: null },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+      const report = yield* Queue.take(reports);
+      assert.equal(report.checkedAt, "2026-07-01T10:00:00.000Z");
+      assert.deepEqual(
+        report.windows.map((window) => ({
+          kind: window.kind,
+          usedPercent: window.usedPercent,
+          resetsAt: window.resetsAt,
+          windowDurationMins: window.windowDurationMins,
+          providerIds: window.providerIds,
+        })),
+        [
+          {
+            kind: "session",
+            usedPercent: 42.5,
+            resetsAt: "2026-07-01T15:00:00.000Z",
+            windowDurationMins: 300,
+            providerIds: ["anthropic"],
+          },
+          {
+            kind: "weekly",
+            usedPercent: 100,
+            resetsAt: undefined,
+            windowDurationMins: 10_080,
+            providerIds: ["anthropic"],
+          },
+        ],
+      );
+      assert.equal(new Set(report.windows.map((window) => window.id)).size, 2);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("ignores gentle-pi rate limit frames that do not decode", () =>
+    Effect.gen(function* () {
+      const { reports, frame } = yield* openGentleUsage();
+      yield* frame({ kind: "event", seq: 1, event: "rate_limit", data: { snapshots: "nope" } });
+      yield* frame({
+        kind: "event",
+        seq: 2,
+        event: "rate_limit",
+        data: {
+          snapshots: [
+            { provider: "codex", status: "pending" },
+            {
+              provider: "codex",
+              status: "ok",
+              limits: [{ name: "x", windows: [{ label: "5h", usedPercent: "high" }] }],
+            },
+          ],
+        },
+      });
+      yield* frame({
+        kind: "event",
+        seq: 3,
+        event: "rate_limit",
+        data: {
+          snapshots: [
+            {
+              provider: "nan",
+              status: "ok",
+              fetchedAt: Date.parse("2026-07-01T10:00:00.000Z"),
+              limits: [
+                {
+                  name: "m",
+                  limitReached: false,
+                  windows: [{ label: "5h", usedPercent: 10, windowSeconds: 18_000, resetAt: null }],
+                },
+              ],
+            },
+          ],
+        },
+      });
+      const report = yield* Queue.take(reports);
+      assert.deepEqual(
+        report.windows.map((window) => window.providerIds),
+        [["nan"]],
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );

@@ -34,6 +34,8 @@ import {
 } from "@t3tools/contracts";
 import { PiSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
+import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
+import { gentleRateLimitReport } from "./usage.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
@@ -280,6 +282,7 @@ const PiProviderCapabilitiesV2 = {
 } satisfies OrchestrationV2ProviderCapabilities;
 
 export interface PiAdapterV2Options {
+  readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
   readonly instanceId: ProviderInstanceId;
   readonly settings: PiSettings;
   readonly environment: NodeJS.ProcessEnv;
@@ -572,7 +575,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-  const { continuationRequests } = options;
+  const { continuationRequests, onUsageLimits } = options;
 
   const protocolError = (detail: string, payload?: unknown) =>
     new ProviderAdapter.ProviderAdapterProtocolError({
@@ -3207,6 +3210,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         if (frame.event === "profile_binding_changed") {
           const binding = gentleBindingFromDesktop(frame.data);
           if (binding !== undefined) yield* publishGentleBinding(binding);
+          return;
+        }
+        if (frame.event === "rate_limit") {
+          const report = gentleRateLimitReport(frame.data);
+          if (report !== undefined && onUsageLimits !== undefined) yield* onUsageLimits(report);
           return;
         }
         if (frame.event === "profile_applied") {
@@ -6257,33 +6265,39 @@ export type PiAdapterV2DriverEnv =
   | McpProviderSessions.McpProviderSessions
   | ProviderHost.ProviderHost;
 
+export const createPiAdapterV2 = Effect.fn("PiAdapterV2Driver.create")(
+  function* (
+    input: ProviderAdapterDriverCreateInput<PiSettings>,
+    onUsageLimits?: PiAdapterV2Options["onUsageLimits"],
+  ) {
+    const { PI_PROGRAM_STATUS_APP: _inheritedStatusApp, ...hostEnvironment } =
+      yield* HostProcess.Environment;
+    const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+    return yield* makePiAdapterV2({
+      instanceId: input.instanceId,
+      settings: { ...input.config, enabled: input.enabled },
+      environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
+      continuationRequests,
+      ...(onUsageLimits ? { onUsageLimits } : {}),
+    });
+  },
+  (effect, input, _onUsageLimits) =>
+    effect.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderAdapterDriverCreateError({
+            driver: PI_DRIVER_KIND,
+            instanceId: input.instanceId,
+            detail: "Failed to create Pi adapter.",
+            cause,
+          }),
+      ),
+    ),
+);
+
 export const PiAdapterV2Driver: ProviderAdapterDriver<PiSettings, PiAdapterV2DriverEnv> = {
   driverKind: PI_DRIVER_KIND,
   configSchema: PiSettings,
   defaultConfig: (): PiSettings => DEFAULT_PI_SETTINGS,
-  create: Effect.fn("PiAdapterV2Driver.create")(
-    function* (input: ProviderAdapterDriverCreateInput<PiSettings>) {
-      const { PI_PROGRAM_STATUS_APP: _inheritedStatusApp, ...hostEnvironment } =
-        yield* HostProcess.Environment;
-      const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-      return yield* makePiAdapterV2({
-        instanceId: input.instanceId,
-        settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeProviderInstanceEnvironment(input.environment, hostEnvironment),
-        continuationRequests,
-      });
-    },
-    (effect, input) =>
-      effect.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderAdapterDriverCreateError({
-              driver: PI_DRIVER_KIND,
-              instanceId: input.instanceId,
-              detail: "Failed to create Pi adapter.",
-              cause,
-            }),
-        ),
-      ),
-  ),
+  create: (input) => createPiAdapterV2(input, undefined),
 };
