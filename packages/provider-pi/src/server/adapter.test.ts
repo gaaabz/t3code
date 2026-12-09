@@ -4812,6 +4812,249 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  const emitTaskTool = Effect.fnUntraced(function* (
+    fake: FakePi,
+    toolName: string,
+    args: Record<string, unknown>,
+    result: Record<string, unknown>,
+  ) {
+    yield* fake.emit({
+      type: "tool_execution_start",
+      toolCallId: `call_${toolName}`,
+      toolName,
+      args,
+    });
+    yield* fake.emit({
+      type: "tool_execution_end",
+      toolCallId: `call_${toolName}`,
+      toolName,
+      isError: false,
+      result,
+    });
+  });
+
+  const taskToolDetails = (taskId: string, status: string) => ({
+    gentleAgents: {
+      taskId,
+      agent: "scout",
+      label: null,
+      status,
+      mode: "background",
+      lastStep: "wrote the report",
+      model: "anthropic/claude-haiku-5-5",
+    },
+  });
+
+  it.effect("ends a tracked gentle-agents row when subagent_cancel confirms the cancel", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startGentleBackgroundTask(fake, runtime, providerThread);
+      yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+      );
+      yield* emitTaskTool(
+        fake,
+        "subagent_cancel",
+        { task_id: "task-9" },
+        { content: [{ type: "text", text: "Cancelled task task-9." }] },
+      );
+      const tool = yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "dynamic_tool" &&
+          event.turnItem.toolName === "subagent_cancel",
+      );
+      assert.isTrue(tool.type === "turn_item.updated" && tool.turnItem.title === "Cancel subagent");
+      const cancelled = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "cancelled",
+      );
+      assert.isTrue(cancelled.type === "subagent.updated");
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("fills a tracked gentle-agents row from the subagent_result report", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startGentleBackgroundTask(fake, runtime, providerThread);
+      yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+      );
+      yield* emitTaskTool(
+        fake,
+        "subagent_result",
+        { task_id: "task-9" },
+        {
+          content: [{ type: "text", text: "the final report" }],
+          details: taskToolDetails("task-9", "completed"),
+        },
+      );
+      const done = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "completed",
+      );
+      assert.isTrue(
+        done.type === "subagent.updated" && done.subagent.result === "the final report",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("never creates a subagent row from the status of an unknown task", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* emitTaskTool(
+        fake,
+        "subagent_status",
+        { task_id: "task-77" },
+        {
+          content: [{ type: "text", text: "task-77 · scout · running" }],
+          details: taskToolDetails("task-77", "running"),
+        },
+      );
+      const seen: Array<string> = [];
+      while (true) {
+        const event = yield* takeEvent(
+          (event) =>
+            event.type === "subagent.updated" ||
+            event.type === "app_thread.created" ||
+            (event.type === "turn_item.updated" &&
+              event.turnItem.type === "dynamic_tool" &&
+              event.turnItem.toolName === "subagent_status"),
+        );
+        if (event.type === "turn_item.updated") {
+          assert.equal(event.turnItem.title, "Subagent status");
+          break;
+        }
+        seen.push(event.type);
+      }
+      assert.deepEqual(seen, []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("gives gentle-pi review tools a readable title and leaves other tools alone", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* emitTaskTool(
+        fake,
+        "gentle_review_capture",
+        {},
+        { content: [{ type: "text", text: "ok" }] },
+      );
+      const review = yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "dynamic_tool" &&
+          event.turnItem.toolName === "gentle_review_capture",
+      );
+      assert.isTrue(
+        review.type === "turn_item.updated" && review.turnItem.title === "Review: capture",
+      );
+      yield* emitTaskTool(fake, "other_tool", {}, { content: [{ type: "text", text: "ok" }] });
+      const other = yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "dynamic_tool" &&
+          event.turnItem.toolName === "other_tool",
+      );
+      assert.isTrue(other.type === "turn_item.updated" && other.turnItem.title === "other_tool");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows a web search tool as a web_search item with its sources", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* emitTaskTool(
+        fake,
+        "web_search",
+        { queries: ["effect schema"] },
+        {
+          content: [{ type: "text", text: "found it" }],
+          structuredContent: {
+            queries: [
+              {
+                query: "effect schema",
+                results: [{ title: "Effect", url: "https://effect.website", snippet: "Docs" }],
+              },
+            ],
+          },
+        },
+      );
+      const item = yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "web_search" &&
+          event.turnItem.status === "completed",
+      );
+      assert.isTrue(
+        item.type === "turn_item.updated" &&
+          item.turnItem.type === "web_search" &&
+          item.turnItem.status === "completed" &&
+          item.turnItem.patterns?.[0] === "effect schema" &&
+          item.turnItem.results?.[0]?.url === "https://effect.website",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows any tool whose result carries a patch as a file change with its diff", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const patch = "--- a.ts\n+++ a.ts\n@@ -1 +1 @@\n-old\n+new\n";
+      yield* emitTaskTool(
+        fake,
+        "apply_patch",
+        { path: "a.ts" },
+        { content: [{ type: "text", text: "patched" }], details: { patch } },
+      );
+      const item = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "file_change",
+      );
+      assert.isTrue(
+        item.type === "turn_item.updated" &&
+          item.turnItem.type === "file_change" &&
+          item.turnItem.fileName === "a.ts" &&
+          item.turnItem.diffStr === patch,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("classifies a rate limit model error as a usage limit with its reset time", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          stopReason: "error",
+          errorMessage: '429 {"type":"rate_limit_error"} Please retry after 90 seconds.',
+        },
+      });
+      yield* fake.emit({ type: "agent_settled" });
+      const failure = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "error",
+      );
+      assert.isTrue(
+        failure.type === "turn_item.updated" &&
+          failure.turnItem.type === "error" &&
+          failure.turnItem.failure.class === "usage_limit" &&
+          failure.turnItem.failure.resetAt !== undefined,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("persists edit patches and write content on file change items", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;

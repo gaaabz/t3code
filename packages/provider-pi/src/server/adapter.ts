@@ -134,6 +134,37 @@ const PI_GENTLE_AGENTS_WIDGET = "gentle-agents";
 const PI_GENTLE_AGENTS_SCHEMA = "gentle-agents.activity/v1";
 const PI_GENTLE_AGENT_TOOLS: ReadonlySet<string> = new Set(["subagent_run", "subagent_continue"]);
 const PI_GENTLE_AGENTS_RESULT = "gentle-agents.result";
+const PI_GENTLE_TASK_TOOLS: ReadonlySet<string> = new Set([
+  "subagent_cancel",
+  "subagent_status",
+  "subagent_result",
+]);
+const PI_TOOL_TITLES: ReadonlyMap<string, string> = new Map([
+  ["subagent_cancel", "Cancel subagent"],
+  ["subagent_status", "Subagent status"],
+  ["subagent_result", "Subagent result"],
+  ["subagent_reply", "Reply to subagent"],
+  ["subagent_send_message", "Message subagent"],
+  ["subagent_list_tasks", "List subagent tasks"],
+  ["subagent_list_agents", "List subagents"],
+  ["orchestrator_session_id", "Orchestrator: session id"],
+  ["orchestrator_consult", "Orchestrator: consult"],
+  ["orchestrator_list", "Orchestrator: list sessions"],
+  ["orchestrator_send_message", "Orchestrator: send message"],
+  ["gentle_odd_phase", "ODD: phase"],
+  ["gentle_review_scope", "Review: scope"],
+  ["gentle_review_capture", "Review: capture"],
+  ["gentle_review_capture_group", "Review: capture group"],
+  ["gentle_review", "Review"],
+  ["gentle_review_run", "Review: run"],
+  ["web_search", "Web search"],
+  ["fetch_content", "Fetch page"],
+]);
+const PI_WEB_TOOLS: ReadonlySet<string> = new Set(["web_search", "fetch_content"]);
+const PI_USAGE_LIMIT_PATTERN =
+  /\b429\b|rate[ _-]?limit|usage limit|quota|too many requests|resource[ _]exhausted/i;
+const PI_RESET_DELAY_PATTERN =
+  /(?:retry|try again|reset)s?\s+(?:after|in)\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/i;
 const PI_GENTLE_JOB_TOOLS: ReadonlySet<string> = new Set(["bash_background", "monitor"]);
 const PI_GENTLE_JOBS_NOTICE = "gentle-jobs.notice";
 const PI_SUBAGENT_CONVERSATION_ORDINAL = 100;
@@ -1584,12 +1615,28 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }
           return;
         }
-        if (toolName === "edit" || toolName === "write") {
+        const patch = recordString(recordField(resultRecord, "details"), "patch");
+        if (PI_WEB_TOOLS.has(toolName)) {
+          const patterns = piWebPatterns(args);
+          const results = piWebResults(resultRecord);
+          yield* emit({
+            type: "turn_item.updated",
+            driver: PI_PROVIDER,
+            turnItem: {
+              ...shared,
+              title: PI_TOOL_TITLES.get(toolName) ?? toolName,
+              type: "web_search",
+              ...(patterns.length === 0 ? {} : { patterns }),
+              ...(results.length === 0 ? {} : { results }),
+            },
+          });
+          return;
+        }
+        if (toolName === "edit" || toolName === "write" || patch !== undefined) {
           const fileName = recordString(args, "path") ?? recordString(args, "file_path");
           if (fileName !== undefined) {
             const diffStr =
-              recordString(recordField(resultRecord, "details"), "patch") ??
-              (isError && outputText.trim().length > 0 ? outputText : undefined);
+              patch ?? (isError && outputText.trim().length > 0 ? outputText : undefined);
             const newStr = toolName === "write" ? recordString(args, "content") : undefined;
             yield* emit({
               type: "turn_item.updated",
@@ -1631,7 +1678,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               ...shared,
               title: toolName,
               type: "dynamic_tool",
-              ...mcpToolPresentation({ toolName }),
+              ...mcpToolPresentation({ toolName, title: PI_TOOL_TITLES.get(toolName) }),
               toolName,
               input: args ?? {},
               ...(output === undefined ? {} : { output }),
@@ -1639,7 +1686,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             },
           });
         }
-        if (toolName === "subagent") {
+        if (PI_GENTLE_TASK_TOOLS.has(toolName) && completed && !isError) {
+          yield* emitGentleTaskTool(toolName, args, resultRecord);
+        } else if (toolName === "subagent") {
           yield* emitSubagentTasks(turn, toolCallId, resultRecord, completed);
         } else if (isGentleAgentCall) {
           if (phase === "start") piGentleAgentCalls.set(toolCallId, { turn, args });
@@ -2320,6 +2369,39 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           yield* settleGentleBackgroundWork(tracked.turn.providerTurn.id);
         }
         return true;
+      });
+
+      const emitGentleTaskTool = Effect.fnUntraced(function* (
+        toolName: string,
+        args: unknown,
+        resultRecord: unknown,
+      ) {
+        const details = recordField(recordField(resultRecord, "details"), "gentleAgents");
+        const text = contentText(recordField(resultRecord, "content"));
+        const cancelling = toolName === "subagent_cancel";
+        const taskId = cancelling ? recordString(args, "task_id") : recordString(details, "taskId");
+        const tracked = taskId === undefined ? undefined : piGentleAgentTasks.get(taskId);
+        if (tracked === undefined) return;
+        if (cancelling) {
+          if (!text.startsWith("Cancelled task")) return;
+          yield* emitGentleAgentSubagent(tracked, "cancelled", undefined, null);
+        } else {
+          const status = piGentleAgentStatus(recordString(details, "status"));
+          if (status === undefined) return;
+          const report =
+            toolName === "subagent_result" && !isActiveSubagentStatus(status) && text.length > 0
+              ? text.slice(0, 10_000)
+              : null;
+          yield* emitGentleAgentSubagent(
+            tracked,
+            status,
+            recordString(details, "lastStep"),
+            report,
+          );
+        }
+        if (tracked.background && !isActiveSubagentStatus(tracked.status)) {
+          yield* settleGentleBackgroundWork(tracked.turn.providerTurn.id);
+        }
       });
 
       const shownCustomMessages = new Set<string>();
@@ -3319,10 +3401,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               turn.reportedModel = `${reportedProvider}/${reportedModelId}`;
             }
             if (recordString(message, "stopReason") === "error" && turn.failure === null) {
-              turn.failure = makeProviderFailure({
-                message: recordString(message, "errorMessage") ?? "Pi reported a model error.",
-                class: "provider_error",
-              });
+              turn.failure = yield* makePiModelFailure(
+                recordString(message, "errorMessage") ?? "Pi reported a model error.",
+              );
             }
             return;
           }
@@ -3456,11 +3537,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               turn.failure = null;
               return;
             }
-            const failure = makeProviderFailure({
-              message: recordString(event, "finalError") ?? "Pi auto-retry failed.",
-              class: "provider_error",
-              retryable: false,
-            });
+            const failure = yield* makePiModelFailure(
+              recordString(event, "finalError") ?? "Pi auto-retry failed.",
+              false,
+            );
             const attempt = Math.max(1, Math.trunc(recordNumber(event, "attempt") ?? 1));
             const current = turn.activeProviderRetry;
             const providerRetry = {
@@ -5850,6 +5930,66 @@ function piGentleAgentStatus(
     default:
       return undefined;
   }
+}
+
+const makePiModelFailure = Effect.fnUntraced(function* (message: string, retryable?: boolean) {
+  const usageLimit = PI_USAGE_LIMIT_PATTERN.test(message);
+  const delay = usageLimit ? PI_RESET_DELAY_PATTERN.exec(message) : null;
+  const unit = delay?.[2]?.toLowerCase().charAt(0);
+  const waitMs =
+    delay === null
+      ? undefined
+      : Number(delay[1]) * (unit === "h" ? 3_600_000 : unit === "m" ? 60_000 : 1_000);
+  const now = waitMs === undefined ? undefined : yield* DateTime.now;
+  return makeProviderFailure({
+    message,
+    class: usageLimit ? "usage_limit" : "provider_error",
+    ...(retryable === undefined ? {} : { retryable }),
+    ...(now === undefined || waitMs === undefined
+      ? {}
+      : { resetAt: DateTime.formatIso(DateTime.makeUnsafe(DateTime.toEpochMillis(now) + waitMs)) }),
+  });
+});
+
+function piWebPatterns(args: unknown): ReadonlyArray<string> {
+  return [
+    recordField(args, "query"),
+    ...(Array.isArray(recordField(args, "queries"))
+      ? (recordField(args, "queries") as Array<unknown>)
+      : []),
+    recordField(args, "url"),
+    ...(Array.isArray(recordField(args, "urls"))
+      ? (recordField(args, "urls") as Array<unknown>)
+      : []),
+  ].flatMap((value) => (typeof value === "string" && value.trim().length > 0 ? [value] : []));
+}
+
+function piWebResults(resultRecord: unknown) {
+  const structured = recordField(resultRecord, "structuredContent");
+  const searched = recordField(structured, "queries");
+  const fetched = recordField(structured, "urls");
+  const rows = [
+    ...(Array.isArray(searched)
+      ? searched.flatMap((query): ReadonlyArray<unknown> => {
+          const results = recordField(query, "results");
+          return Array.isArray(results) ? results : [];
+        })
+      : []),
+    ...(Array.isArray(fetched) ? fetched : []),
+  ];
+  return rows.slice(0, 50).flatMap((row) => {
+    const url = recordString(row, "url")?.trim();
+    if (url === undefined || url.length === 0) return [];
+    const title = recordString(row, "title");
+    const snippet = recordString(row, "snippet");
+    return [
+      {
+        url,
+        ...(title === undefined ? {} : { title }),
+        ...(snippet === undefined ? {} : { snippet: snippet.slice(0, 1_000) }),
+      },
+    ];
+  });
 }
 
 function isActiveSubagentStatus(status: OrchestrationV2Subagent["status"]): boolean {
