@@ -134,12 +134,15 @@ const PI_GENTLE_AGENTS_WIDGET = "gentle-agents";
 const PI_GENTLE_AGENTS_SCHEMA = "gentle-agents.activity/v1";
 const PI_GENTLE_AGENT_TOOLS: ReadonlySet<string> = new Set(["subagent_run", "subagent_continue"]);
 const PI_GENTLE_AGENTS_RESULT = "gentle-agents.result";
+const PI_GENTLE_JOB_TOOLS: ReadonlySet<string> = new Set(["bash_background", "monitor"]);
+const PI_GENTLE_JOBS_NOTICE = "gentle-jobs.notice";
 const PI_SUBAGENT_CONVERSATION_ORDINAL = 100;
 const decodePiJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const PI_SESSION_TIMEOUT_MS = 60_000;
 // Reload restarts every extension; with a typical set it takes about 20s.
 const PI_RELOAD_TIMEOUT_MS = 180_000;
 const PI_PROCESS_ENDED_REASON = "Pi process ended before the subagent finished";
+const PI_JOB_PROCESS_ENDED_REASON = "Pi process ended before the job finished";
 /** pi refreshes an idle prompt cache only while it runs: first after 270 s, then for up to 30 minutes. */
 const PI_IDLE_CACHE_WARMING_MS = 30 * 60_000;
 const MAX_EXTENSION_STATUSES = 32;
@@ -729,6 +732,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         { readonly turn: ActivePiTurn; readonly args: unknown }
       >();
       const piGentleBackgroundTurns = new Set<OrchestrationV2ProviderTurn["id"]>();
+      const piGentleJobs = new Map<string, PiGentleJob>();
       const piSubagentThreadIds = new Set<ThreadId>();
       const piSubagentItems = new Map<
         string,
@@ -1524,7 +1528,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         const isError = event["isError"] === true;
         const resultRecord = completed ? event["result"] : event["partialResult"];
         const outputText = contentText(recordField(resultRecord, "content"));
-        const status = completed
+        const launchedJobId =
+          completed && !isError && PI_GENTLE_JOB_TOOLS.has(toolName)
+            ? recordString(recordField(recordField(resultRecord, "details"), "gentleJobs"), "jobId")
+            : undefined;
+        const settled = completed && launchedJobId === undefined;
+        const status = settled
           ? isError
             ? turn.interrupted
               ? "interrupted"
@@ -1538,15 +1547,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           "tool_call",
           status,
           startedAt,
-          completed ? emittedAt : null,
+          settled ? emittedAt : null,
           parentToolCallId,
         );
         const shared = {
           ...base,
           status,
-          completedAt: completed ? emittedAt : null,
+          completedAt: settled ? emittedAt : null,
         } as const;
-        if (toolName === "bash" || toolName === "powershell") {
+        if (toolName === "bash" || toolName === "powershell" || PI_GENTLE_JOB_TOOLS.has(toolName)) {
           const exitCode =
             recordNumber(recordField(resultRecord, "structuredContent"), "exit_code") ??
             recordNumber(recordField(resultRecord, "details"), "exitCode");
@@ -1562,6 +1571,17 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               ...(exitCode === undefined ? {} : { exitCode }),
             },
           });
+          if (launchedJobId !== undefined) {
+            piGentleJobs.set(launchedJobId, {
+              turn,
+              toolCallId,
+              jobId: launchedJobId,
+              title: toolName,
+              command: recordString(args, "command") ?? "",
+              startedAt,
+            });
+            yield* updateGentleBackgroundWork(turn.providerTurn.id, true);
+          }
           return;
         }
         if (toolName === "edit" || toolName === "write") {
@@ -1627,6 +1647,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           yield* emitGentleAgentTask(turn, toolCallId, args, resultRecord, completed);
         } else if (toolName === "todo" && completed && !isError) {
           yield* emitGentleTodo(turn, resultRecord, startedAt, emittedAt);
+        } else if (toolName === "job_stop" && completed && !isError) {
+          yield* endGentleJobFromStop(resultRecord);
+        } else if (toolName === "job_list" && completed && !isError) {
+          yield* settleGentleJobsFromListing(outputText);
         }
       });
 
@@ -2071,6 +2095,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         providerTurnId: OrchestrationV2ProviderTurn["id"],
       ) {
         if (!piGentleBackgroundTurns.has(providerTurnId)) return;
+        for (const job of piGentleJobs.values()) {
+          if (job.turn.providerTurn.id === providerTurnId) return;
+        }
         for (const tracked of piGentleAgentTasks.values()) {
           if (tracked.turn.providerTurn.id !== providerTurnId) continue;
           if (isActiveSubagentStatus(tracked.status)) return;
@@ -2115,10 +2142,94 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               tracked.turn.turnInput.providerThread.id === providerThreadId),
         );
 
+      const hasLiveGentleJob = (providerThreadId?: OrchestrationV2ProviderThread["id"]) =>
+        [...piGentleJobs.values()].some(
+          (job) =>
+            providerThreadId === undefined ||
+            job.turn.turnInput.providerThread.id === providerThreadId,
+        );
+
+      const endGentleJob = Effect.fnUntraced(function* (
+        job: PiGentleJob,
+        outcome: PiGentleJobOutcome,
+        exitCode: number | undefined,
+        output: string,
+      ) {
+        if (!piGentleJobs.delete(job.jobId)) return;
+        const endedAt = yield* DateTime.now;
+        yield* emitItemNode(job.turn, job.toolCallId, "tool_call", outcome, job.startedAt, endedAt);
+        yield* emit({
+          type: "turn_item.updated",
+          driver: PI_PROVIDER,
+          turnItem: {
+            ...baseItemFields(job.turn, job.toolCallId, job.startedAt, endedAt),
+            status: outcome,
+            completedAt: endedAt,
+            title: job.title,
+            type: "command_execution",
+            input: job.command,
+            ...(output.length > 0 ? { output } : {}),
+            ...(exitCode === undefined ? {} : { exitCode }),
+          },
+        });
+        yield* settleGentleBackgroundWork(job.turn.providerTurn.id);
+      });
+
+      const endGentleJobFromNotice = Effect.fnUntraced(function* (message: unknown) {
+        if (recordString(message, "role") !== "custom") return;
+        if (recordString(message, "customType") !== PI_GENTLE_JOBS_NOTICE) return;
+        const details = recordField(recordField(message, "details"), "gentleJobs");
+        const event = recordString(details, "event");
+        const job = piGentleJobs.get(recordString(details, "jobId") ?? "");
+        const exitCode = recordNumber(details, "exitCode");
+        const outcome =
+          event === "events"
+            ? undefined
+            : piGentleJobOutcome(recordString(details, "status"), exitCode, event);
+        if (job === undefined || outcome === undefined) return;
+        yield* endGentleJob(
+          job,
+          outcome,
+          exitCode,
+          contentText(recordField(message, "content")).slice(0, 10_000),
+        );
+      });
+
+      const endGentleJobFromStop = Effect.fnUntraced(function* (resultRecord: unknown) {
+        const details = recordField(recordField(resultRecord, "details"), "gentleJobs");
+        const job = piGentleJobs.get(recordString(details, "jobId") ?? "");
+        const exitCode = recordNumber(details, "exitCode");
+        const outcome = piGentleJobOutcome(recordString(details, "status"), exitCode);
+        if (job === undefined || outcome === undefined) return;
+        yield* endGentleJob(
+          job,
+          outcome,
+          exitCode,
+          contentText(recordField(resultRecord, "content")).slice(0, 10_000),
+        );
+      });
+
+      const settleGentleJobsFromListing = Effect.fnUntraced(function* (text: string) {
+        const listed = piGentleJobListing(text);
+        for (const job of piGentleJobs.values()) {
+          const entry = listed.get(job.jobId);
+          if (entry !== undefined && entry.outcome === undefined) continue;
+          yield* endGentleJob(
+            job,
+            entry?.outcome ?? "failed",
+            entry?.exitCode,
+            entry === undefined ? "Pi no longer lists this job" : "",
+          );
+        }
+      });
+
       const failOpenGentleTasks = Effect.fnUntraced(function* () {
         for (const tracked of piGentleAgentTasks.values()) {
           if (!isActiveSubagentStatus(tracked.status)) continue;
           yield* emitGentleAgentSubagent(tracked, "failed", undefined, PI_PROCESS_ENDED_REASON);
+        }
+        for (const job of piGentleJobs.values()) {
+          yield* endGentleJob(job, "failed", undefined, PI_JOB_PROCESS_ENDED_REASON);
         }
         for (const providerTurnId of piGentleBackgroundTurns) {
           yield* updateGentleBackgroundWork(providerTurnId, false);
@@ -2373,6 +2484,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           // A snapshot that drops a task is not its end, but it must stop holding the thread.
           for (const providerTurnId of piGentleBackgroundTurns) {
             if (activeTurns.has(providerTurnId)) continue;
+            if (
+              [...piGentleJobs.values()].some((job) => job.turn.providerTurn.id === providerTurnId)
+            )
+              continue;
             yield* updateGentleBackgroundWork(providerTurnId, false);
           }
         }
@@ -3132,6 +3247,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             return;
           }
           case "message_start": {
+            yield* endGentleJobFromNotice(event["message"]);
             if (yield* emitGentleAgentResult(event["message"])) return;
             yield* emitDisplayedCustomMessage(turn, event["message"]);
             const role = recordString(event["message"], "role");
@@ -3190,6 +3306,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             return;
           }
           case "message_end": {
+            yield* endGentleJobFromNotice(event["message"]);
             if (yield* emitGentleAgentResult(event["message"])) return;
             yield* emitDisplayedCustomMessage(turn, event["message"]);
             if (turn === null) return;
@@ -3677,6 +3794,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 pendingWake === null &&
                 piAsyncRuns.size === 0 &&
                 !hasLiveGentleTask() &&
+                !hasLiveGentleJob() &&
                 pendingPrompts.size === 0 &&
                 !nativeCompacting &&
                 !registrationInProgress &&
@@ -4245,18 +4363,42 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         },
         // Async pi-subagents runs and gentle-pi tasks die with the Pi process, so the session stays loaded.
         hasPendingBackgroundWork: Effect.sync(
-          () => pendingWake !== null || piAsyncRuns.size > 0 || hasLiveGentleTask(),
+          () =>
+            pendingWake !== null ||
+            piAsyncRuns.size > 0 ||
+            hasLiveGentleTask() ||
+            hasLiveGentleJob(),
         ),
         hasPendingBackgroundWorkForThread: (providerThread, probe) =>
           Effect.sync(
             () =>
               (pendingWake !== null && pendingWake.state.providerThread.id === providerThread.id) ||
+              hasLiveGentleJob(providerThread.id) ||
               (probe?.includeSubagents === true &&
                 ([...piAsyncRuns.values()].some(
                   (run) => run.turn.turnInput.providerThread.id === providerThread.id,
                 ) ||
                   hasLiveGentleTask(providerThread.id))),
           ),
+        stopSubagent: Effect.fn("PiAdapterV2.stopSubagent")(function* (stop) {
+          const tracked = [...piGentleAgentTasks.values()].find(
+            (task) => `${task.toolCallId}:subagent:${task.taskId}` === stop.nativeTaskId,
+          );
+          if (tracked === undefined || !isActiveSubagentStatus(tracked.status)) return;
+          const frame = yield* callGentleDesktop("cancel_subagent", { id: tracked.taskId });
+          if (!frame.ok) {
+            return yield* protocolError(
+              `gentle-pi could not stop the subagent: ${frame.error.message}`,
+            );
+          }
+          yield* emitGentleAgentSubagent(tracked, "cancelled", undefined, null);
+          yield* settleGentleBackgroundWork(tracked.turn.providerTurn.id);
+          return {
+            status: "cancelled" as const,
+            completedAt: yield* DateTime.now,
+            result: tracked.result,
+          };
+        }),
         getModelContextWindow: (selection) => {
           if (selection.instanceId !== options.instanceId) return undefined;
           const slug =
@@ -5624,6 +5766,55 @@ interface PiGentleAgentTask {
   absentFromWidget: boolean;
   key: string;
   result: string | null;
+}
+
+interface PiGentleJob {
+  readonly turn: ActivePiTurn;
+  readonly toolCallId: string;
+  readonly jobId: string;
+  readonly title: string;
+  readonly command: string;
+  readonly startedAt: DateTime.Utc;
+}
+
+type PiGentleJobOutcome = "completed" | "failed" | "cancelled";
+
+function piGentleJobOutcome(
+  status: string | undefined,
+  exitCode: number | null | undefined,
+  event?: string,
+): PiGentleJobOutcome | undefined {
+  switch (status) {
+    case "exited":
+      return exitCode === 0 ? "completed" : "failed";
+    case "failed":
+      return "failed";
+    case "stopped":
+      return event === "timeout" ? "completed" : "cancelled";
+    default:
+      return undefined;
+  }
+}
+
+function piGentleJobListing(
+  text: string,
+): ReadonlyMap<
+  string,
+  { readonly outcome: PiGentleJobOutcome | undefined; readonly exitCode: number | undefined }
+> {
+  const listed = new Map<
+    string,
+    { readonly outcome: PiGentleJobOutcome | undefined; readonly exitCode: number | undefined }
+  >();
+  for (const line of text.split("\n")) {
+    const [jobId, state] = line.split(" · ");
+    if (jobId === undefined || state === undefined) continue;
+    const [status, code] = state.replace(/^monitor /, "").split(" ");
+    const parsed = code === undefined ? Number.NaN : Number.parseInt(code, 10);
+    const exitCode = Number.isNaN(parsed) ? undefined : parsed;
+    listed.set(jobId, { outcome: piGentleJobOutcome(status, exitCode), exitCode });
+  }
+  return listed;
 }
 
 function piGentleAgentPrompt(args: unknown): string | undefined {

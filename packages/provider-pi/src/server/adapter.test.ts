@@ -798,6 +798,63 @@ const gentleResultMessage = (status: string, taskId = "task-9") => ({
   },
 });
 
+const gentleJobDetails = (
+  jobId: string,
+  status: string,
+  exitCode: number | null = null,
+  event?: string,
+) => ({
+  gentleJobs: {
+    jobId,
+    kind: "command",
+    label: "build",
+    status,
+    exitCode,
+    outputPath: "job.log",
+    ...(event === undefined ? {} : { event }),
+  },
+});
+
+const gentleJobNotice = (
+  jobId: string,
+  status: string,
+  exitCode: number | null,
+  event?: string,
+) => ({
+  role: "custom",
+  customType: "gentle-jobs.notice",
+  content: `Background job "build" ended with ${String(exitCode)}.\nLast output:\nboom`,
+  display: true,
+  details: gentleJobDetails(jobId, status, exitCode, event),
+});
+
+const startGentleJob = Effect.fnUntraced(function* (
+  fake: FakePi,
+  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  providerThread: OrchestrationV2ProviderThread,
+  jobId = "job-1",
+) {
+  yield* startTurn(runtime, providerThread);
+  yield* fake.takeRequest("prompt");
+  yield* fake.emit({ type: "agent_start" });
+  yield* fake.emit({
+    type: "tool_execution_start",
+    toolCallId: `call_${jobId}`,
+    toolName: "bash_background",
+    args: { command: "pnpm build", label: "build" },
+  });
+  yield* fake.emit({
+    type: "tool_execution_end",
+    toolCallId: `call_${jobId}`,
+    toolName: "bash_background",
+    isError: false,
+    result: {
+      content: [{ type: "text", text: `Started background job ${jobId}.` }],
+      details: gentleJobDetails(jobId, "running"),
+    },
+  });
+});
+
 const PI_PROCESS_ENDED_REASON = "Pi process ended before the subagent finished";
 
 describe("PiAdapterV2", () => {
@@ -2018,7 +2075,7 @@ describe("PiAdapterV2", () => {
     target = fake;
     fake.setExtensionCommands(commands);
     const opened = yield* openRuntime(fake);
-    yield* opened.runtime.ensureThread({
+    const providerThread = yield* opened.runtime.ensureThread({
       threadId: THREAD_ID,
       modelSelection: modelSelection("default"),
       runtimePolicy,
@@ -2043,7 +2100,16 @@ describe("PiAdapterV2", () => {
           };
           return { method: rpc.method, params: rpc.params };
         });
-    return { fake, widget, changes, gentleRequests, gentleProfile: opened.runtime.gentleProfile! };
+    return {
+      fake,
+      widget,
+      changes,
+      gentleRequests,
+      gentleProfile: opened.runtime.gentleProfile!,
+      runtime: opened.runtime,
+      takeEvent: opened.takeEvent,
+      providerThread,
+    };
   });
 
   it.effect("applies a profile through gentle-pi and reports the binding it left", () =>
@@ -4106,6 +4172,315 @@ describe("PiAdapterV2", () => {
         assert.isTrue(released.type === "background_work.updated" && !released.pending);
         assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  const openGentleJobRuntime = Effect.fnUntraced(function* () {
+    const fake = yield* makeFakePi;
+    const { runtime, takeEvent } = yield* openRuntime(fake);
+    const providerThread = yield* runtime.ensureThread({
+      threadId: THREAD_ID,
+      modelSelection: modelSelection("default"),
+      runtimePolicy,
+    });
+    return { fake, runtime, takeEvent, providerThread };
+  });
+
+  it.effect("shows a background job as a running command that holds the session", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      const otherThread = { ...providerThread, id: ProviderThreadId.make("other-provider-thread") };
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      yield* startGentleJob(fake, runtime, providerThread);
+      const item = yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "command_execution" &&
+          event.turnItem.status === "running" &&
+          event.turnItem.nativeItemRef?.nativeId === "call_job-1" &&
+          event.turnItem.completedAt === null,
+      );
+      assert.isTrue(
+        item.type === "turn_item.updated" &&
+          item.turnItem.type === "command_execution" &&
+          item.turnItem.input === "pnpm build",
+      );
+      const held = yield* takeEvent((event) => event.type === "background_work.updated");
+      assert.isTrue(held.type === "background_work.updated" && held.pending);
+      yield* fake.emit({ type: "agent_settled" });
+      yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      assert.isTrue(yield* runtime.hasPendingBackgroundWorkForThread!(providerThread));
+      assert.isFalse(yield* runtime.hasPendingBackgroundWorkForThread!(otherThread));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { status: "exited", exitCode: 0, outcome: "completed" },
+    { status: "exited", exitCode: 2, outcome: "failed" },
+    { status: "failed", exitCode: null, outcome: "failed" },
+  ] as const)("ends a background job reported as $status by its notice", (ending) =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startGentleJob(fake, runtime, providerThread);
+      yield* fake.emit({ type: "agent_settled" });
+      yield* takeEvent((event) => event.type === "turn.terminal");
+      const message = gentleJobNotice("job-1", ending.status, ending.exitCode);
+      yield* fake.emit({ type: "message_start", message });
+      yield* fake.emit({ type: "message_end", message });
+      const ended = yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "command_execution" &&
+          event.turnItem.status === ending.outcome,
+      );
+      assert.isTrue(
+        ended.type === "turn_item.updated" &&
+          ended.turnItem.type === "command_execution" &&
+          ended.turnItem.completedAt !== null &&
+          (ended.turnItem.exitCode ?? null) === ending.exitCode &&
+          (ended.turnItem.output ?? "").includes("boom"),
+      );
+      const released = yield* takeEvent((event) => event.type === "background_work.updated");
+      assert.isTrue(released.type === "background_work.updated" && !released.pending);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps a job running while a monitor only reports events", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startGentleJob(fake, runtime, providerThread);
+      const message = gentleJobNotice("job-1", "running", null, "events");
+      yield* fake.emit({ type: "message_start", message });
+      yield* fake.emit({ type: "message_end", message });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "marker",
+        toolName: "marker",
+        result: { content: [{ type: "text", text: "after" }] },
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "dynamic_tool" &&
+          event.turnItem.toolName === "marker",
+      );
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("ends a background job as cancelled when job_stop reports it stopped", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startGentleJob(fake, runtime, providerThread);
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_stop",
+        toolName: "job_stop",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: 'Stopped "build".' }],
+          details: gentleJobDetails("job-1", "stopped"),
+        },
+      });
+      const ended = yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "command_execution" &&
+          event.turnItem.status === "cancelled",
+      );
+      assert.isTrue(ended.type === "turn_item.updated" && ended.turnItem.completedAt !== null);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { listing: "No background jobs in this session.", outcome: "failed" },
+    { listing: "job-2 · running · other · 3s · other.log", outcome: "failed" },
+    { listing: "job-1 · exited 0 · build · 3s · job.log", outcome: "completed" },
+    { listing: "job-1 · exited 1 · build · 3s · job.log", outcome: "failed" },
+    { listing: "job-1 · stopped · build · 3s · job.log", outcome: "cancelled" },
+  ] as const)("settles a background job from a job_list result: $listing", (listed) =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startGentleJob(fake, runtime, providerThread);
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_list",
+        toolName: "job_list",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: listed.listing }],
+          details: { gentleJobs: { count: 1 } },
+        },
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "command_execution" &&
+          event.turnItem.status === listed.outcome,
+      );
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps a job running when job_list still lists it running", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startGentleJob(fake, runtime, providerThread);
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_list",
+        toolName: "job_list",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "job-1 · running · build · 3s · job.log" }],
+          details: { gentleJobs: { count: 1 } },
+        },
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "dynamic_tool" &&
+          event.turnItem.toolName === "job_list",
+      );
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps a running job held when a gentle-agents widget snapshot lists no tasks", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startGentleJob(fake, runtime, providerThread);
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "gentle-widget",
+        method: "setWidget",
+        widgetKey: "gentle-agents",
+        widgetLines: [
+          JSON.stringify({ schema: "gentle-agents.activity/v1", summary: "tasks", tasks: [] }),
+        ],
+      });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "marker",
+        toolName: "marker",
+        result: { content: [{ type: "text", text: "after" }] },
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "dynamic_tool" &&
+          event.turnItem.toolName === "marker",
+      );
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["unexpected exit", "stop"] as const)(
+    "fails a running background job when Pi ends by %s",
+    (ending) =>
+      Effect.gen(function* () {
+        const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+        yield* startGentleJob(fake, runtime, providerThread);
+        const held = yield* takeEvent((event) => event.type === "background_work.updated");
+        if (held.type !== "background_work.updated") return;
+        if (ending === "stop") {
+          yield* runtime.interruptTurn({
+            providerThread,
+            providerTurnId: held.providerTurnId,
+            requestRuntimeRestart: true,
+          });
+        } else {
+          yield* fake.emit({ type: "agent_settled" });
+          yield* takeEvent((event) => event.type === "turn.terminal");
+          yield* fake.closeStdout;
+        }
+        const failed = yield* takeEvent(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.status === "failed",
+        );
+        assert.isTrue(
+          failed.type === "turn_item.updated" &&
+            failed.turnItem.type === "command_execution" &&
+            failed.turnItem.output === "Pi process ended before the job finished" &&
+            failed.turnItem.completedAt !== null,
+        );
+        const released = yield* takeEvent((event) => event.type === "background_work.updated");
+        assert.isTrue(released.type === "background_work.updated" && !released.pending);
+        assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("still shows a tool that is not a background job as a plain dynamic tool", () =>
+    Effect.gen(function* () {
+      const { fake, runtime, takeEvent, providerThread } = yield* openGentleJobRuntime();
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_other",
+        toolName: "other_tool",
+        isError: false,
+        result: { content: [{ type: "text", text: "done" }] },
+      });
+      const item = yield* takeEvent(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "dynamic_tool" &&
+          event.turnItem.toolName === "other_tool",
+      );
+      assert.isTrue(item.type === "turn_item.updated" && item.turnItem.status === "completed");
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stops a gentle-agents task through gentle-pi and ends its row as cancelled", () =>
+    Effect.gen(function* () {
+      const opened = yield* openGentleProfile((method) =>
+        method === "cancel_subagent"
+          ? { ok: true, data: { agent: { id: "task-9", status: "cancelled" } } }
+          : { ok: false, code: "unsupported_method" },
+      );
+      const { runtime, takeEvent, providerThread } = opened;
+      yield* startGentleBackgroundTask(opened.fake, runtime, providerThread);
+      yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+      );
+      const outcome = yield* runtime.stopSubagent!({
+        providerThread,
+        nativeTaskId: "call_task-9:subagent:task-9",
+      });
+      assert.deepEqual(opened.gentleRequests(), [
+        { method: "cancel_subagent", params: { id: "task-9" } },
+      ]);
+      assert.isTrue(outcome !== undefined && outcome.status === "cancelled");
+      const row = yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "cancelled",
+      );
+      assert.isTrue(row.type === "subagent.updated" && row.subagent.completedAt !== null);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("leaves a gentle-agents task running when gentle-pi refuses to cancel it", () =>
+    Effect.gen(function* () {
+      const opened = yield* openGentleProfile(() => ({ ok: false, code: "not_found" }));
+      const { runtime, takeEvent, providerThread } = opened;
+      yield* startGentleBackgroundTask(opened.fake, runtime, providerThread);
+      yield* takeEvent(
+        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+      );
+      const error = yield* runtime.stopSubagent!({
+        providerThread,
+        nativeTaskId: "call_task-9:subagent:task-9",
+      }).pipe(Effect.flip);
+      assert.match(error.message, /not_found|gentle-pi said/);
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("projects a gentle-agents task's widget conversation into its child thread", () =>
