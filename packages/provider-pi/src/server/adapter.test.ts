@@ -3976,6 +3976,10 @@ describe("PiAdapterV2", () => {
           running.subagent.result === null &&
           running.subagent.childThreadId === childThreadId,
       );
+      assert.isTrue(
+        running.type === "subagent.updated" &&
+          running.subagent.nativeTaskRef?.strength === "strong",
+      );
       const runningId = running.type === "subagent.updated" ? running.subagent.id : null;
       const widget = (tasks: ReadonlyArray<unknown>) =>
         fake.emit({
@@ -4947,7 +4951,11 @@ describe("PiAdapterV2", () => {
         },
       });
       const running = yield* takeEvent((event) => event.type === "subagent.updated");
-      assert.isTrue(running.type === "subagent.updated" && running.subagent.status === "running");
+      assert.isTrue(
+        running.type === "subagent.updated" &&
+          running.subagent.status === "running" &&
+          running.subagent.nativeTaskRef?.strength === "weak",
+      );
 
       yield* fake.emit({
         type: "message_end",
@@ -6078,6 +6086,14 @@ describe("PiAdapterV2", () => {
       assert.deepInclude(runtime.providerSession, {
         extensionStatuses: [{ key: "notify", text: "Background job finished" }],
       });
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      assert.deepEqual(runtime.providerSession.extensionStatuses ?? [], []);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

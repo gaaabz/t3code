@@ -163,8 +163,9 @@ const PI_TOOL_TITLES: ReadonlyMap<string, string> = new Map([
   ["fetch_content", "Fetch page"],
 ]);
 const PI_WEB_TOOLS: ReadonlySet<string> = new Set(["web_search", "fetch_content"]);
+const PI_IDLE_NOTIFY_STATUS_KEY = "notify";
 const PI_USAGE_LIMIT_PATTERN =
-  /\b429\b|rate[ _-]?limit|usage limit|quota|too many requests|resource[ _]exhausted/i;
+  /(?:^|\b(?:status(?: code)?|code|error|http)[\s:=]*)429\b|rate[ _-]?limit|usage limit|(?:exceeded|insufficient|out of)[\w\s]{0,20}quota|quota[\w\s]{0,20}(?:exceeded|exhausted|reached)|too many requests|resource[ _]exhausted/i;
 const PI_RESET_DELAY_PATTERN =
   /(?:retry|try again|reset)s?\s+(?:after|in)\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/i;
 const PI_GENTLE_JOB_TOOLS: ReadonlySet<string> = new Set(["bash_background", "monitor"]);
@@ -2061,7 +2062,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             providerInstanceId: options.instanceId,
             providerThreadId: turn.turnInput.providerThread.id,
             childThreadId,
-            nativeTaskRef: providerRef(nativeTaskId),
+            nativeTaskRef: providerRef(nativeTaskId, task.itemId === undefined ? "weak" : "strong"),
             prompt: task.task,
             title: task.agent,
             model: task.model,
@@ -2696,7 +2697,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           if (turn === null) {
             yield* updateExtensionStatus({
               type: "extension_ui_request",
-              statusKey: "notify",
+              statusKey: PI_IDLE_NOTIFY_STATUS_KEY,
               statusText: message,
             });
             return;
@@ -4697,6 +4698,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   nativeThreadRef: state.providerThread.nativeThreadRef,
                 };
                 state.activeTurn = activeTurn;
+                yield* updateExtensionStatus({ statusKey: PI_IDLE_NOTIFY_STATUS_KEY });
                 activeTurn.adoptedWake = wake !== null && !continuation;
                 if (compactCommand !== null) {
                   yield* connection.send(compactRpcRecord(compactCommand));
