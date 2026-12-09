@@ -4472,15 +4472,22 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const tracked = [...piGentleAgentTasks.values()].find(
             (task) => `${task.toolCallId}:subagent:${task.taskId}` === stop.nativeTaskId,
           );
-          if (tracked === undefined || !isActiveSubagentStatus(tracked.status)) return;
+          if (tracked === undefined) {
+            return yield* protocolError("Pi can only stop subagents started through gentle-pi.");
+          }
+          if (!isActiveSubagentStatus(tracked.status)) return;
           const frame = yield* callGentleDesktop("cancel_subagent", { id: tracked.taskId });
           if (!frame.ok) {
             return yield* protocolError(
               `gentle-pi could not stop the subagent: ${frame.error.message}`,
             );
           }
-          yield* emitGentleAgentSubagent(tracked, "cancelled", undefined, null);
-          yield* settleGentleBackgroundWork(tracked.turn.providerTurn.id);
+          yield* sessionEventPermit.withPermits(1)(
+            Effect.gen(function* () {
+              yield* emitGentleAgentSubagent(tracked, "cancelled", undefined, null);
+              yield* settleGentleBackgroundWork(tracked.turn.providerTurn.id);
+            }),
+          );
           return {
             status: "cancelled" as const,
             completedAt: yield* DateTime.now,

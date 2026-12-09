@@ -4625,6 +4625,12 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.flip);
       assert.match(error.message, /not_found|gentle-pi said/);
       assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      const unknown = yield* runtime.stopSubagent!({
+        providerThread,
+        nativeTaskId: "call_other:subagent:0",
+      }).pipe(Effect.flip);
+      assert.match(unknown.message, /gentle-pi/);
+      assert.lengthOf(opened.gentleRequests(), 1);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
