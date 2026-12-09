@@ -115,7 +115,14 @@ function setup(input: { binding?: GentleProfileBinding | null | undefined; drive
 }
 
 const panel = <ThreadDetailsGentleProfile environmentId={environmentId} threadId={threadId} />;
-const trigger = () => page.getByRole("button", { name: /^Gentle profile:/ });
+const trigger = () => page.getByRole("button", { name: /^Switch to profile:/ });
+const current = () => page.getByRole("group", { name: /^Current profile:/ });
+const applyToSession = () => page.getByRole("button", { name: "Apply to this session" });
+const setAsDefault = () => page.getByRole("button", { name: "Set as default" });
+const pick = async (name: string) => {
+  await trigger().click();
+  await page.getByRole("menuitemradio", { name }).click();
+};
 
 it.each([
   { binding: { state: "bound", profileName: "dev" } as const, label: /dev/ },
@@ -126,7 +133,7 @@ it.each([
   setup({ binding });
   await using _screen = await render(panel);
   await expect.element(page.getByRole("heading", { name: "Gentle profile" })).toBeVisible();
-  await expect.element(trigger()).toHaveAccessibleName(label);
+  await expect.element(current()).toHaveAccessibleName(label);
 });
 
 it.each([{ driver: "codex" }, { driver: "pi", capable: false }])(
@@ -139,13 +146,17 @@ it.each([{ driver: "codex" }, { driver: "pi", capable: false }])(
   },
 );
 
-it("loads the list on every open and applies for this session by default", async () => {
+it("applies the picked profile to this session only when that button is clicked", async () => {
   setup({ binding: { state: "bound", profileName: "dev" } });
   await using _screen = await render(panel);
 
-  await trigger().click();
-  await page.getByRole("menuitemradio", { name: "safe" }).click();
+  await pick("safe");
   await expect.element(trigger()).toHaveAccessibleName(/safe/);
+  await expect.element(current()).toHaveAccessibleName(/dev/);
+  expect(state.apply).not.toHaveBeenCalled();
+
+  await applyToSession().click();
+  await expect.element(current()).toHaveAccessibleName(/safe/);
   expect(state.apply).toHaveBeenCalledOnce();
   expect(state.apply.mock.calls[0]![1].input).toEqual({
     threadId,
@@ -158,16 +169,14 @@ it("loads the list on every open and applies for this session by default", async
   expect(state.list).toHaveBeenCalledTimes(2);
 });
 
-it("applies as the default for new sessions when that mode is chosen", async () => {
+it("applies the picked profile as the default for new sessions", async () => {
   setup({ binding: { state: "unbound", profileName: null } });
   await using screen = await render(panel);
 
-  await screen.getByText("Make default for new sessions").click({ position: { x: 20, y: 8 } });
-  await expect
-    .element(screen.getByRole("radio", { name: "Make default for new sessions" }))
-    .toBeChecked();
-  await trigger().click();
-  await page.getByRole("menuitemradio", { name: "dev" }).click();
+  await expect.element(applyToSession()).toBeDisabled();
+  await expect.element(setAsDefault()).toBeDisabled();
+  await pick("dev");
+  await setAsDefault().click();
   await expect
     .element(screen.getByRole("alert"))
     .toHaveTextContent("Applied dev as the default for new sessions.");
@@ -194,8 +203,8 @@ it("relays a confirmation as received and applies it only after a click", async 
   );
   await using screen = await render(panel);
 
-  await trigger().click();
-  await page.getByRole("menuitemradio", { name: "dev" }).click();
+  await pick("dev");
+  await applyToSession().click();
   await expect.element(screen.getByText("Switch to dev?")).toBeVisible();
   await expect.element(screen.getByText("This resets the agent context.")).toBeVisible();
   expect(state.apply).toHaveBeenCalledOnce();
@@ -222,8 +231,8 @@ it("drops a confirmation without applying when it is declined", async () => {
   );
   await using screen = await render(panel);
 
-  await trigger().click();
-  await page.getByRole("menuitemradio", { name: "dev" }).click();
+  await pick("dev");
+  await applyToSession().click();
   await screen.getByRole("button", { name: "Cancel" }).click();
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
   expect(state.apply).toHaveBeenCalledOnce();
@@ -235,7 +244,7 @@ it("clears the binding", async () => {
 
   await trigger().click();
   await page.getByRole("menuitem", { name: "Clear profile" }).click();
-  await expect.element(trigger()).toHaveAccessibleName(/No profile/);
+  await expect.element(current()).toHaveAccessibleName(/No profile/);
   expect(state.clear.mock.calls[0]![1].input).toEqual({ threadId });
 });
 
@@ -275,10 +284,10 @@ it.each([
   state.apply.mockImplementationOnce(() => Effect.succeed(failure));
   await using screen = await render(panel);
 
-  await trigger().click();
-  await page.getByRole("menuitemradio", { name: "safe" }).click();
+  await pick("safe");
+  await applyToSession().click();
   await expect.element(screen.getByText(feedback)).toBeVisible();
-  await expect.element(trigger()).toHaveAccessibleName(/dev/);
+  await expect.element(current()).toHaveAccessibleName(/dev/);
   await expect.element(trigger()).toBeEnabled();
 
   if (action === "Refresh profiles") {
@@ -287,7 +296,7 @@ it.each([
     expect(state.list).toHaveBeenCalledTimes(2);
   } else if (action === "Try again") {
     await screen.getByRole("button", { name: action }).click();
-    await expect.element(trigger()).toHaveAccessibleName(/safe/);
+    await expect.element(current()).toHaveAccessibleName(/safe/);
     expect(state.apply).toHaveBeenCalledTimes(2);
     expect(state.apply.mock.calls[1]![1].input).toEqual(state.apply.mock.calls[0]![1].input);
   }
@@ -312,7 +321,9 @@ it("disables the selector and says why when the scope cannot operate threads", a
   await using screen = await render(panel);
 
   await expect.element(trigger()).toBeDisabled();
-  await expect.element(trigger()).toHaveAccessibleName(/dev/);
+  await expect.element(applyToSession()).toBeDisabled();
+  await expect.element(setAsDefault()).toBeDisabled();
+  await expect.element(current()).toHaveAccessibleName(/dev/);
   await expect.element(screen.getByText(/permission to operate threads/)).toBeVisible();
   expect(state.list).not.toHaveBeenCalled();
 });
@@ -327,9 +338,10 @@ it("disables the selector while a request is in flight", async () => {
   );
   await using screen = await render(panel);
 
-  await trigger().click();
-  await page.getByRole("menuitemradio", { name: "dev" }).click();
+  await pick("dev");
+  await applyToSession().click();
   await expect.element(trigger()).toBeDisabled();
+  await expect.element(setAsDefault()).toBeDisabled();
   await expect.element(screen.getByText("Applying profile…")).toBeVisible();
   gate.resolve();
   await expect.element(trigger()).toBeEnabled();

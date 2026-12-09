@@ -32,7 +32,6 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../ui/menu";
-import { Radio, RadioGroup } from "../ui/radio-group";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import {
@@ -72,11 +71,7 @@ type Feedback =
 
 type ProfileList =
   | { readonly status: "idle" | "loading" }
-  | {
-      readonly status: "ok";
-      readonly names: ReadonlyArray<string>;
-      readonly active: string | null;
-    };
+  | { readonly status: "ok"; readonly names: ReadonlyArray<string> };
 
 type FreshBinding = {
   readonly binding: GentleProfileBinding;
@@ -88,10 +83,6 @@ function sameBinding(
   right: GentleProfileBinding | null | undefined,
 ) {
   return left?.state === right?.state && left?.profileName === right?.profileName;
-}
-
-function isApplyMode(value: unknown): value is GentleProfileApplyMode {
-  return value === "session" || value === "default";
 }
 
 export function ThreadDetailsGentleProfile(props: {
@@ -137,7 +128,7 @@ function GentleProfileSection(props: {
   });
   const canApply = useAtomValue(threadEnvironment.gentleProfileApply.permissionAtom(environmentId));
   const canClear = useAtomValue(threadEnvironment.gentleProfileClear.permissionAtom(environmentId));
-  const [mode, setMode] = useState<GentleProfileApplyMode>("session");
+  const [target, setTarget] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [list, setList] = useState<ProfileList>({ status: "idle" });
   const [busy, setBusy] = useState<"apply" | "clear" | null>(null);
@@ -148,6 +139,8 @@ function GentleProfileSection(props: {
     fresh !== null && sameBinding(fresh.shellBinding, shellBinding) ? fresh.binding : shellBinding;
   const profileName = binding?.state === "bound" ? binding.profileName : null;
   const label = profileName ?? (binding?.state === "unbound" ? gt`No profile` : gt`Unavailable`);
+  const selected = target ?? profileName;
+  const selectedLabel = selected ?? gt`Select profile`;
   const mutating = busy !== null;
 
   const reportTransport = (error: unknown) =>
@@ -164,11 +157,7 @@ function GentleProfileSection(props: {
     }
     const value = result.value;
     if (value.status === "ok") {
-      setList({
-        status: "ok",
-        names: value.profiles.map((profile) => profile.name),
-        active: value.activeProfileName,
-      });
+      setList({ status: "ok", names: value.profiles.map((profile) => profile.name) });
       return;
     }
     setList({ status: "idle" });
@@ -249,6 +238,7 @@ function GentleProfileSection(props: {
       setFeedback({ kind: "unavailable", reason: value.reason });
     } else {
       setFresh({ binding: value.binding, shellBinding });
+      setTarget(null);
       setFeedback({ kind: value.status });
     }
   };
@@ -259,6 +249,20 @@ function GentleProfileSection(props: {
       title={gt`Gentle profile`}
       data-thread-gentle-profile
     >
+      <div
+        role="group"
+        aria-label={gt`Current profile: ${{ profile: label }}`}
+        className="flex items-center gap-2 px-2.5 pb-1.5"
+      >
+        <span className="shrink-0 text-2xs text-muted-foreground">
+          <T>Current</T>
+        </span>
+        <LayersIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+        <span className={`min-w-0 truncate ${THREAD_DETAILS_PANEL_LABEL_CLASS}`}>{label}</span>
+      </div>
+      <p className="px-2.5 pb-0.5 text-2xs text-muted-foreground">
+        <T>Switch to</T>
+      </p>
       <Menu
         open={menuOpen}
         onOpenChange={(open) => {
@@ -273,13 +277,15 @@ function GentleProfileSection(props: {
               part="select"
               size="sm"
               variant="ghost"
-              aria-label={gt`Gentle profile: ${{ profile: label }}`}
+              aria-label={gt`Switch to profile: ${{ profile: selectedLabel }}`}
               aria-busy={mutating}
             />
           }
         >
           <LayersIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-          <span className={`min-w-0 truncate ${THREAD_DETAILS_PANEL_LABEL_CLASS}`}>{label}</span>
+          <span className={`min-w-0 truncate ${THREAD_DETAILS_PANEL_LABEL_CLASS}`}>
+            {selectedLabel}
+          </span>
         </MenuTrigger>
         <MenuPopup align="start" side="bottom">
           {list.status !== "ok" ? (
@@ -291,13 +297,16 @@ function GentleProfileSection(props: {
               <T>No profiles found</T>
             </MenuItem>
           ) : (
-            <MenuRadioGroup value={profileName ?? list.active ?? ""}>
+            <MenuRadioGroup value={selected ?? ""}>
               {list.names.map((name) => (
                 <MenuRadioItem
                   key={name}
                   value={name}
                   closeOnClick
-                  onClick={() => void apply({ profileName: name, mode })}
+                  onClick={() => {
+                    setFeedback(null);
+                    setTarget(name);
+                  }}
                 >
                   {name}
                 </MenuRadioItem>
@@ -310,24 +319,27 @@ function GentleProfileSection(props: {
           </MenuItem>
         </MenuPopup>
       </Menu>
-      <div className="px-2.5 pt-2">
-        <RadioGroup
-          value={mode}
-          onValueChange={(value) => {
-            if (isApplyMode(value)) setMode(value);
+      <div className="flex flex-wrap gap-1.5 px-2.5 pt-2">
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={mutating || !canApply || selected === null}
+          onClick={() => {
+            if (selected !== null) void apply({ profileName: selected, mode: "session" });
           }}
-          disabled={mutating || !canApply}
-          aria-label={gt`Apply profile to`}
         >
-          <label className="flex items-center gap-2 text-xs text-foreground/80">
-            <Radio value="session" />
-            <T>This session</T>
-          </label>
-          <label className="flex items-center gap-2 text-xs text-foreground/80">
-            <Radio value="default" />
-            <T>Make default for new sessions</T>
-          </label>
-        </RadioGroup>
+          <T>Apply to this session</T>
+        </Button>
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={mutating || !canApply || selected === null}
+          onClick={() => {
+            if (selected !== null) void apply({ profileName: selected, mode: "default" });
+          }}
+        >
+          <T>Set as default</T>
+        </Button>
       </div>
       {!canApply ? (
         <p className="px-2.5 pt-1.5 text-2xs text-muted-foreground">
