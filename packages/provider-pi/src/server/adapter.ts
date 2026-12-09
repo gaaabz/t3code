@@ -2211,6 +2211,24 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         return true;
       });
 
+      const shownCustomMessages = new Set<string>();
+      const emitDisplayedCustomMessage = Effect.fnUntraced(function* (
+        turn: ActivePiTurn | null,
+        message: unknown,
+      ) {
+        if (turn === null || recordString(message, "role") !== "custom") return;
+        if (recordField(message, "display") !== true) return;
+        const text = contentText(recordField(message, "content")).slice(0, 10_000);
+        if (text.trim().length === 0) return;
+        const customType = recordString(message, "customType") ?? "custom";
+        const stamp = recordNumber(message, "timestamp") ?? text;
+        const nativeItemId = `custom:${customType}:${stamp}`;
+        if (shownCustomMessages.has(nativeItemId)) return;
+        if (shownCustomMessages.size >= 256) shownCustomMessages.clear();
+        shownCustomMessages.add(nativeItemId);
+        yield* emitSystemNotice(turn, nativeItemId, text);
+      });
+
       const updateAsyncRun = Effect.fnUntraced(function* (
         runId: string,
         tracked: {
@@ -2474,7 +2492,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const state = threadState;
           const turn = state?.activeTurn ?? null;
           const message = recordString(event, "message") ?? "";
-          if (turn === null || message.length === 0) return;
+          if (message.length === 0) return;
+          if (turn === null) {
+            yield* updateExtensionStatus({
+              type: "extension_ui_request",
+              statusKey: "notify",
+              statusText: message,
+            });
+            return;
+          }
           const notifyType = recordString(event, "notifyType");
           yield* emitSystemNotice(
             turn,
@@ -3018,6 +3044,25 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           yield* updateExtensionStatus(event);
           return;
         }
+        if (event["type"] === "extension_ui_request" && event["method"] === "setWidget") {
+          const widgetKey = recordString(event, "widgetKey");
+          const lines = recordField(event, "widgetLines");
+          if (
+            widgetKey !== undefined &&
+            widgetKey !== "subagent-async" &&
+            widgetKey !== PI_GENTLE_AGENTS_WIDGET &&
+            widgetKey !== PI_GENTLE_DESKTOP_WIDGET &&
+            (lines === undefined ||
+              (Array.isArray(lines) && lines.every((line) => typeof line === "string")))
+          ) {
+            yield* updateExtensionStatus({
+              type: "extension_ui_request",
+              statusKey: `widget:${widgetKey}`,
+              statusText: (lines ?? []).join(" "),
+            });
+            return;
+          }
+        }
         // Model hooks can show dialogs before turn ownership; keep requests session-scoped and buffer output.
         const interactiveUiRequest =
           event["type"] === "extension_ui_request" &&
@@ -3088,6 +3133,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }
           case "message_start": {
             if (yield* emitGentleAgentResult(event["message"])) return;
+            yield* emitDisplayedCustomMessage(turn, event["message"]);
             const role = recordString(event["message"], "role");
             if (turn !== null && role === "assistant") {
               turn.sawAgentActivity = true;
@@ -3145,6 +3191,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }
           case "message_end": {
             if (yield* emitGentleAgentResult(event["message"])) return;
+            yield* emitDisplayedCustomMessage(turn, event["message"]);
             if (turn === null) return;
             const message = event["message"];
             if (recordString(message, "role") !== "assistant") return;

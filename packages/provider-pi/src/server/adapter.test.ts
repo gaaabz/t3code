@@ -5251,6 +5251,92 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("shows a displayed gentle-pi custom message once and hides a hidden one", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const hidden = {
+        role: "custom",
+        customType: "gentle-agents.wake",
+        content: "wake up",
+        display: false,
+        timestamp: 1,
+      };
+      const shown = {
+        role: "custom",
+        customType: "gentle-agents.job-notice",
+        content: "Job job-1 exited with code 0",
+        display: true,
+        timestamp: 2,
+      };
+      for (const message of [hidden, shown]) {
+        yield* fake.emit({ type: "message_start", message });
+        yield* fake.emit({ type: "message_end", message });
+      }
+      yield* fake.emit({
+        type: "extension_ui_request",
+        method: "notify",
+        message: "Ordering barrier",
+      });
+      const messages: string[] = [];
+      yield* takeEvent((event) => {
+        if (event.type === "turn_item.updated" && event.turnItem.type === "system_notice") {
+          messages.push(event.turnItem.message);
+        }
+        return messages.includes("Ordering barrier");
+      });
+      assert.deepEqual(messages, ["Job job-1 exited with code 0", "Ordering barrier"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("surfaces a notify that arrives with no active turn as an extension status", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      yield* fake.emit({
+        type: "extension_ui_request",
+        method: "notify",
+        message: "Background job finished",
+      });
+      yield* takeEvent((event) => event.type === "provider_session.updated");
+      assert.deepInclude(runtime.providerSession, {
+        extensionStatuses: [{ key: "notify", text: "Background job finished" }],
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("surfaces a string widget as an extension status and removes it when cleared", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      yield* fake.emit({
+        type: "extension_ui_request",
+        method: "setWidget",
+        widgetKey: "gentle:yolo",
+        widgetLines: ["YOLO mode is on"],
+      });
+      yield* takeEvent((event) => event.type === "provider_session.updated");
+      assert.deepInclude(runtime.providerSession, {
+        extensionStatuses: [{ key: "widget:gentle:yolo", text: "YOLO mode is on" }],
+      });
+      yield* fake.emit({
+        type: "extension_ui_request",
+        method: "setWidget",
+        widgetKey: "gentle:yolo",
+        widgetLines: [],
+      });
+      yield* takeEvent((event) => event.type === "provider_session.updated");
+      assert.deepInclude(runtime.providerSession, { extensionStatuses: [] });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect.each([
     { text: "/command-only", data: undefined, compacts: false },
     { text: "Plain handled input", data: { disposition: "handled" }, compacts: false },
