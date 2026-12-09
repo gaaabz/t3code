@@ -3619,6 +3619,108 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("shows foreground subagent_run tasks while they run, each replacing its call", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const callItems = new Map<string, string>();
+      for (const name of ["auth", "billing"]) {
+        yield* fake.emit({
+          type: "tool_execution_start",
+          toolCallId: `call_${name}`,
+          toolName: "subagent_run",
+          args: { task: `audit ${name} ${"x".repeat(300)}`, agent: "scout", label: name },
+        });
+        const call = yield* takeEvent(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool",
+        );
+        if (call.type === "turn_item.updated") callItems.set(name, call.turnItem.id);
+      }
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "gentle-widget",
+        method: "setWidget",
+        widgetKey: "gentle-agents",
+        widgetLines: [
+          JSON.stringify({
+            schema: "gentle-agents.activity/v1",
+            tasks: ["billing", "unrelated", "auth"].map((name) => ({
+              summary: {
+                id: `task-${name}`,
+                agent: "scout",
+                prompt: `${`audit ${name} ${"x".repeat(300)}`.slice(0, 199)}…`,
+                status: "running",
+                lastStep: "reading",
+              },
+              thread: { version: 1, dropped: 0, items: [] },
+            })),
+          }),
+        ],
+      });
+      const childThreadIds = new Map<string, string | null>();
+      for (const name of ["billing", "auth"]) {
+        const row = yield* takeEvent(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "subagent",
+        );
+        assert.isTrue(row.type === "turn_item.updated" && row.turnItem.type === "subagent");
+        if (row.type !== "turn_item.updated" || row.turnItem.type !== "subagent") return;
+        assert.equal(row.turnItem.title, name);
+        assert.equal(row.turnItem.status, "running");
+        assert.equal(row.turnItem.id, callItems.get(name));
+        childThreadIds.set(name, row.turnItem.childThreadId);
+      }
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_auth",
+        toolName: "subagent_run",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "auth is fine" }],
+          details: {
+            gentleAgents: {
+              taskId: "task-auth",
+              agent: "scout",
+              status: "completed",
+              mode: "task",
+              model: "anthropic/claude-haiku-5-5",
+            },
+          },
+        },
+      });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_billing",
+        toolName: "subagent_run",
+        isError: true,
+        result: { content: [{ type: "text", text: "launch broke" }] },
+      });
+      for (const [name, status, result] of [
+        ["auth", "completed", "auth is fine"],
+        ["billing", "failed", "launch broke"],
+      ] as const) {
+        const row = yield* takeEvent(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            (event.turnItem.type === "subagent" || event.turnItem.type === "dynamic_tool"),
+        );
+        assert.isTrue(row.type === "turn_item.updated" && row.turnItem.type === "subagent");
+        if (row.type !== "turn_item.updated" || row.turnItem.type !== "subagent") return;
+        assert.equal(row.turnItem.id, callItems.get(name));
+        assert.equal(row.turnItem.status, status);
+        assert.equal(row.turnItem.result, result);
+        assert.equal(row.turnItem.childThreadId, childThreadIds.get(name));
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("tracks a background gentle-agents task through its widget", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;

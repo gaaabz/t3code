@@ -132,6 +132,7 @@ const PI_SUBAGENT_ASYNC_PREFIX = "PI_SUBAGENT_ASYNC_JSON:";
 const PI_GENTLE_AGENTS_WIDGET = "gentle-agents";
 // gentle-pi publishes one JSON line per widget snapshot; every line carries this schema.
 const PI_GENTLE_AGENTS_SCHEMA = "gentle-agents.activity/v1";
+const PI_GENTLE_AGENT_TOOLS: ReadonlySet<string> = new Set(["subagent_run", "subagent_continue"]);
 const PI_GENTLE_AGENTS_RESULT = "gentle-agents.result";
 const PI_SUBAGENT_CONVERSATION_ORDINAL = 100;
 const decodePiJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -723,6 +724,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       // gentle-pi background tasks report only through the widget, so tool results and widget
       // updates share one record per task id.
       const piGentleAgentTasks = new Map<string, PiGentleAgentTask>();
+      const piGentleAgentCalls = new Map<
+        string,
+        { readonly turn: ActivePiTurn; readonly args: unknown }
+      >();
       const piGentleBackgroundTurns = new Set<OrchestrationV2ProviderTurn["id"]>();
       const piSubagentThreadIds = new Set<ThreadId>();
       const piSubagentItems = new Map<
@@ -1590,23 +1595,35 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 .trim()
             : undefined;
         const viewedImagePath = viewedImagePreviewPath(readPath);
-        yield* emit({
-          type: "turn_item.updated",
-          driver: PI_PROVIDER,
-          turnItem: {
-            ...shared,
-            title: toolName,
-            type: "dynamic_tool",
-            ...mcpToolPresentation({ toolName }),
-            toolName,
-            input: args ?? {},
-            ...(output === undefined ? {} : { output }),
-            ...(viewedImagePath === undefined ? {} : { viewedImagePath }),
-          },
-        });
+        const isGentleAgentCall = PI_GENTLE_AGENT_TOOLS.has(toolName);
+        const shownAsSubagent =
+          isGentleAgentCall &&
+          (gentleAgentTaskForCall(toolCallId) !== undefined ||
+            recordString(
+              recordField(recordField(resultRecord, "details"), "gentleAgents"),
+              "taskId",
+            ) !== undefined);
+        if (!shownAsSubagent) {
+          yield* emit({
+            type: "turn_item.updated",
+            driver: PI_PROVIDER,
+            turnItem: {
+              ...shared,
+              title: toolName,
+              type: "dynamic_tool",
+              ...mcpToolPresentation({ toolName }),
+              toolName,
+              input: args ?? {},
+              ...(output === undefined ? {} : { output }),
+              ...(viewedImagePath === undefined ? {} : { viewedImagePath }),
+            },
+          });
+        }
         if (toolName === "subagent") {
           yield* emitSubagentTasks(turn, toolCallId, resultRecord, completed);
-        } else if (toolName === "subagent_run") {
+        } else if (isGentleAgentCall) {
+          if (phase === "start") piGentleAgentCalls.set(toolCallId, { turn, args });
+          if (completed) piGentleAgentCalls.delete(toolCallId);
           yield* emitGentleAgentTask(turn, toolCallId, args, resultRecord, completed);
         } else if (toolName === "todo" && completed && !isError) {
           yield* emitGentleTodo(turn, resultRecord, startedAt, emittedAt);
@@ -1909,6 +1926,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           readonly progress?: string | undefined;
           readonly result: string | null;
           readonly projectPrompt?: boolean;
+          readonly itemId?: string;
         },
       ) {
         const emittedAt = yield* DateTime.now;
@@ -2016,7 +2034,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           type: "turn_item.updated",
           driver: PI_PROVIDER,
           turnItem: {
-            ...baseItemFields(turn, nativeTaskId, startedAt, emittedAt),
+            ...baseItemFields(turn, task.itemId ?? nativeTaskId, startedAt, emittedAt),
+            nodeId: subagentId,
             status: task.status,
             title: task.agent,
             completedAt: finished ? emittedAt : null,
@@ -2062,6 +2081,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         yield* updateGentleBackgroundWork(providerTurnId, false);
       });
 
+      const gentleAgentTaskForCall = (toolCallId: string) =>
+        [...piGentleAgentTasks.values()].find((tracked) => tracked.toolCallId === toolCallId);
+
       const emitGentleAgentSubagent = Effect.fnUntraced(function* (
         tracked: PiGentleAgentTask,
         status: OrchestrationV2Subagent["status"],
@@ -2076,6 +2098,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         yield* emitSubagent(tracked.turn, tracked.toolCallId, tracked.taskId, {
           ...tracked.description,
           projectPrompt: true,
+          itemId: tracked.toolCallId,
           status,
           progress: isActiveSubagentStatus(status) ? progress : undefined,
           result: tracked.result,
@@ -2112,7 +2135,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       ) {
         const details = recordField(recordField(resultRecord, "details"), "gentleAgents");
         const taskId = recordString(details, "taskId");
-        if (taskId === undefined) return;
+        if (taskId === undefined) {
+          const aborted = completed ? gentleAgentTaskForCall(toolCallId) : undefined;
+          if (aborted !== undefined && isActiveSubagentStatus(aborted.status)) {
+            const text = contentText(recordField(resultRecord, "content")).slice(0, 10_000);
+            yield* emitGentleAgentSubagent(
+              aborted,
+              turn.interrupted ? "interrupted" : "failed",
+              undefined,
+              text.length === 0 ? null : text,
+            );
+          }
+          return;
+        }
         const status =
           piGentleAgentStatus(recordString(details, "status")) ??
           (completed ? "completed" : "running");
@@ -2126,7 +2161,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               recordString(details, "label") ??
               recordString(details, "agent") ??
               "subagent",
-            task: recordString(args, "task") ?? "",
+            task: piGentleAgentPrompt(args) ?? "",
             model: recordString(details, "model") ?? null,
           },
           background: recordString(details, "mode") === "background",
@@ -2134,6 +2169,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           absentFromWidget: false,
           key: "",
           result: null,
+        };
+        tracked.background = recordString(details, "mode") === "background";
+        tracked.description = {
+          ...tracked.description,
+          model: recordString(details, "model") ?? tracked.description.model,
         };
         piGentleAgentTasks.set(taskId, tracked);
         // A task-mode run returns its report in the tool result; a background one reports later.
@@ -2242,6 +2282,39 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
       });
 
+      const claimGentleAgentTask = (
+        taskId: string,
+        summary: unknown,
+        status: OrchestrationV2Subagent["status"],
+      ): PiGentleAgentTask | undefined => {
+        const known = piGentleAgentTasks.get(taskId);
+        if (known !== undefined || !isActiveSubagentStatus(status)) return known;
+        for (const [toolCallId, call] of piGentleAgentCalls) {
+          if (call.turn !== threadState?.activeTurn) continue;
+          if (!piGentleAgentLaunchMatches(call.args, summary)) continue;
+          piGentleAgentCalls.delete(toolCallId);
+          const claimed: PiGentleAgentTask = {
+            turn: call.turn,
+            toolCallId,
+            taskId,
+            description: {
+              agent:
+                recordString(call.args, "label") ?? recordString(summary, "agent") ?? "subagent",
+              task: piGentleAgentPrompt(call.args) ?? "",
+              model: null,
+            },
+            background: recordString(call.args, "mode") === "background",
+            status,
+            absentFromWidget: false,
+            key: "",
+            result: null,
+          };
+          piGentleAgentTasks.set(taskId, claimed);
+          return claimed;
+        }
+        return undefined;
+      };
+
       const updateGentleAgents = Effect.fnUntraced(function* (event: PiRpcRecord) {
         const lines = recordField(event, "widgetLines");
         if (!Array.isArray(lines)) return;
@@ -2256,9 +2329,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           for (const task of tasks) {
             const summary = recordField(task, "summary");
             const taskId = recordString(summary, "id");
-            const tracked = taskId === undefined ? undefined : piGentleAgentTasks.get(taskId);
             const status = piGentleAgentStatus(recordString(summary, "status"));
-            if (tracked === undefined || status === undefined) continue;
+            if (taskId === undefined || status === undefined) continue;
+            const tracked = claimGentleAgentTask(taskId, summary, status);
+            if (tracked === undefined) continue;
             listed.add(tracked);
             tracked.absentFromWidget = false;
             yield* emitGentleAgentSubagent(
@@ -5493,16 +5567,29 @@ interface PiGentleAgentTask {
   readonly turn: ActivePiTurn;
   readonly toolCallId: string;
   readonly taskId: string;
-  readonly description: {
+  description: {
     readonly agent: string;
     readonly task: string;
     readonly model: string | null;
   };
-  readonly background: boolean;
+  background: boolean;
   status: OrchestrationV2Subagent["status"];
   absentFromWidget: boolean;
   key: string;
   result: string | null;
+}
+
+function piGentleAgentPrompt(args: unknown): string | undefined {
+  return recordString(args, "task") ?? recordString(args, "prompt");
+}
+
+function piGentleAgentLaunchMatches(args: unknown, summary: unknown): boolean {
+  const agent = recordString(args, "agent");
+  if (agent !== undefined && agent !== recordString(summary, "agent")) return false;
+  const launched = piGentleAgentPrompt(args)?.trim();
+  const listed = recordString(summary, "prompt")?.replace(/…$/, "").trim();
+  if (!launched || !listed) return false;
+  return launched.startsWith(listed) || listed.startsWith(launched);
 }
 
 function piGentleAgentStatus(
