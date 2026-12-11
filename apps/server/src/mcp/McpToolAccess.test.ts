@@ -8,7 +8,7 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
-// @effect-diagnostics nodeBuiltinImport:off - lists the toolkit folders synchronously, outside any Effect runtime.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- lists the toolkit folders synchronously, outside any Effect runtime.
 import * as NodeFS from "node:fs";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -184,7 +184,7 @@ export const refusedAtCompileTime = () => {
   new McpToolAccess.Declaration(unchecked); // oxlint-disable-line eslint/no-new -- This type-contract test checks direct construction.
   // @ts-expect-error a handlers layer built outside McpToolAccess
   McpToolAccess.HandlersLayer.make(Layer.empty);
-  // @effect-diagnostics-next-line anyUnknownInErrorContext:off
+  // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- never-called compile-time probe; the registration's inferred error type is irrelevant
   McpHttpServer.toolkitRegistration(
     ProbeToolkit,
     // @ts-expect-error a handlers layer that skipped `McpToolAccess.toLayer`
