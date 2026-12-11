@@ -141,6 +141,12 @@ import { InlineButton } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { threadTagChips } from "../threadTags.logic";
+import {
+  SidebarThreadTagChips,
+  SidebarThreadTagDot,
+  THREAD_TAG_LINE_HEIGHT_PX,
+} from "./SidebarThreadTagChips";
 import {
   SidebarThreadHostPressureIcon,
   SidebarThreadHostPressureLine,
@@ -552,10 +558,12 @@ export function sidebarCardHeightRem(input: {
   bottomFolds: boolean;
   titleLine: Exclude<SidebarRowLine, "hidden">;
   reservesWrappedTitle: boolean;
+  hasTags?: boolean;
 }): number {
   return (
     (16 +
       20 +
+      (input.hasTags ? THREAD_TAG_LINE_HEIGHT_PX : 0) +
       (input.middleFolds ? 0 : 24) +
       (input.bottomFolds ? 0 : input.titleLine === "bottom" ? 22 : 18) +
       (input.reservesWrappedTitle ? 20 : 0)) /
@@ -1750,6 +1758,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     </div>
   );
   const titleLineItems = renderLine("middle", tokensFor("middle"));
+  const tagChips = threadTagChips(thread.tags);
+  const tagsLine = tagChips === null ? null : <SidebarThreadTagChips chips={tagChips} />;
   // Matches the rendered height so content-visibility reserves the right space before a row paints.
   // A growing title is hinted at one line: a card that has not painted yet can be one line short.
   // Summed in px at the 16px default, then set in rem so the card grows with the interface font
@@ -1759,6 +1769,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     bottomFolds,
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
+    hasTags: tagsLine !== null,
   })}rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
 
@@ -1769,15 +1780,24 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     // content-visibility clips a box's contents to that box, and an outline row's connector crosses
     // the 1px gap above the row. So an outline row skips its surface, not the whole item. The hint
     // sizes the content box, so the surface's hint leaves out its own block padding.
+    const tagsShown = multiline && tagsLine !== null;
     const skipOffscreenClassName = cn(
       "[content-visibility:auto]",
       metaLine !== null && multiline
         ? outline
-          ? "[contain-intrinsic-size:auto_--spacing(10.5)]"
-          : "[contain-intrinsic-size:auto_--spacing(13.5)]"
+          ? tagsShown
+            ? "[contain-intrinsic-size:auto_--spacing(15.5)]"
+            : "[contain-intrinsic-size:auto_--spacing(10.5)]"
+          : tagsShown
+            ? "[contain-intrinsic-size:auto_--spacing(18.5)]"
+            : "[contain-intrinsic-size:auto_--spacing(13.5)]"
         : outline
-          ? "[contain-intrinsic-size:auto_--spacing(6)]"
-          : "[contain-intrinsic-size:auto_--spacing(9)]",
+          ? tagsShown
+            ? "[contain-intrinsic-size:auto_--spacing(11)]"
+            : "[contain-intrinsic-size:auto_--spacing(6)]"
+          : tagsShown
+            ? "[contain-intrinsic-size:auto_--spacing(14)]"
+            : "[contain-intrinsic-size:auto_--spacing(9)]",
     );
     // Outline rows show no time, so the hover controls take their own room instead of covering
     // the traits at the end of the line.
@@ -1887,6 +1907,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ) : null}
             {pinIndicator}
             {hostPressureIcon}
+            {multiline || tagChips === null ? null : <SidebarThreadTagDot chips={tagChips} />}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}
             {isRegeneratingTitle ? (
@@ -2065,6 +2086,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {props.sweepAction !== null ? dragDestination : null}
           </div>
           {multiline ? metaLine : null}
+          {multiline ? tagsLine : null}
         </ThreadHoverCardTrigger>
       </li>
     );
@@ -2256,6 +2278,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             </div>
           )}
           {metaLine}
+          {tagsLine}
         </div>
       </ThreadHoverCardTrigger>
     </li>

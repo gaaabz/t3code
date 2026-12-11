@@ -55,6 +55,7 @@ import {
   setThreadInteractionMode,
   setThreadRuntimeMode,
   setThreadGroup,
+  setThreadTag,
   setThreadToolOverrides,
   pinThread,
   reorderPinnedThread,
@@ -334,6 +335,12 @@ export function createThreadEnvironmentAtoms<R, E>(
     pin: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:pin",
       execute: withShellReceipt(pinThread),
+      scheduler,
+      concurrency,
+    }),
+    setTag: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-tag",
+      execute: withShellReceipt(setThreadTag),
       scheduler,
       concurrency,
     }),
@@ -745,6 +752,13 @@ export function createThreadEnvironmentAtoms<R, E>(
       snoozedUntil: null,
       snoozedAt: null,
     })),
+    setTag: optimistic.wrap(commands.setTag, (thread, input) => {
+      const tags = thread.tags ?? [];
+      if (input.tagged) {
+        return tags.includes(input.tag) ? thread : { ...thread, tags: [...tags, input.tag] };
+      }
+      return { ...thread, tags: tags.filter((tag) => tag !== input.tag) };
+    }),
     unpin: optimistic.wrap(commands.unpin, (thread) => ({
       ...thread,
       pinnedAt: null,

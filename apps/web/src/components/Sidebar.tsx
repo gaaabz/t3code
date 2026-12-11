@@ -268,6 +268,7 @@ import {
   ungrouped,
   useSetThreadGroups,
 } from "./ThreadGroupDialog";
+import { openThreadTagsDialog, ThreadTagsDialogHost } from "./ThreadTagsDialog";
 import {
   outlineGroupId,
   outlineSection,
@@ -3152,6 +3153,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                 ? { grouped: !!thread.group }
                 : {}),
+              canTag: true,
               branch: thread.branch ?? null,
               isPinned,
               isSettled,
@@ -3216,6 +3218,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "ungroup":
             void setThreadGroups(ungrouped([thread]));
+            return;
+          case "tags":
+            openThreadTagsDialog(threadRef);
             return;
           case "popout":
             if (wasPoppedOut) closeThreadPopout(threadRef);
@@ -4186,6 +4191,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter />
+      <ThreadTagsDialogHost />
     </SidebarFolderDrop>
   );
 }

@@ -21,6 +21,7 @@ export type ThreadActionMenuId =
   | `snooze:${string}`
   | "unsnooze"
   | GroupMenuId
+  | "tags"
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -114,6 +115,8 @@ export interface ThreadActionMenuState {
   /** False where no inline title editor is rendered, such as sidebar search results. */
   readonly canRename?: boolean;
   readonly grouped?: boolean;
+  /** Offers the Tags dialog; surfaces that do not host it leave it off. */
+  readonly canTag?: boolean;
   /** The groups this thread can join. */
   readonly groups?: ReadonlyArray<ThreadGroup>;
   readonly branch: string | null;
@@ -601,6 +604,7 @@ export function buildThreadActionMenuItems(
     ...(state.grouped !== undefined
       ? buildGroupMenuItems({ grouped: state.grouped, groups: state.groups ?? [] }, resolve)
       : []),
+    ...(state.canTag ? [{ id: "tags" as const, label: resolve(msg("Tags…")), icon: "hash" }] : []),
     {
       id: "rename",
       label: resolve(msg("Rename thread")),
