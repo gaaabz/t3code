@@ -1,5 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { getMessages, msg } from "gt-react";
 
 import {
   type AddThreadToGridResult,
@@ -7,7 +7,6 @@ import {
   THREAD_GRID_MAX_TILES,
   useThreadGridStore,
 } from "../../threadGridStore";
-import { m } from "../../i18n/messages";
 import { toastManager } from "../ui/toast";
 
 export function isThreadInGrid(ref: ScopedThreadRef): boolean {
@@ -16,13 +15,15 @@ export function isThreadInGrid(ref: ScopedThreadRef): boolean {
 
 export function reportGridFull(result: AddThreadToGridResult): void {
   if (result !== "full") return;
-  toastManager.add({
-    type: "error",
-    title: m(msg("Grid is full")),
-    description: m(
-      msg`The grid holds up to ${{ max: THREAD_GRID_MAX_TILES }} threads. Remove one first.`,
-    ),
-  });
+  void getMessages().then((m) =>
+    toastManager.add({
+      type: "error",
+      title: m(msg("Grid is full")),
+      description: m(
+        msg`The grid holds up to ${{ max: THREAD_GRID_MAX_TILES }} threads. Remove one first.`,
+      ),
+    }),
+  );
 }
 
 export function toggleThreadInGrid(ref: ScopedThreadRef): void {

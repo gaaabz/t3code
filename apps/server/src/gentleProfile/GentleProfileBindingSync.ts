@@ -38,7 +38,7 @@ const LIVE_SESSION_STATUSES: ReadonlySet<OrchestrationV2ProviderSession["status"
 
 interface Watch {
   readonly changes: Fiber.Fiber<void>;
-  readonly surface: ProviderAdapter.ProviderAdapterV2GentleProfile;
+  readonly surface: ProviderAdapter.ProviderAdapterGentleProfile;
   read: boolean;
 }
 
@@ -71,7 +71,7 @@ const make = Effect.gen(function* () {
 
   const readBinding = Effect.fn("GentleProfileBindingSync.readBinding")(function* (
     threadId: ThreadId,
-    surface: ProviderAdapter.ProviderAdapterV2GentleProfile,
+    surface: ProviderAdapter.ProviderAdapterGentleProfile,
   ) {
     const result = yield* surface.getBinding;
     if (result.status === "ok") yield* bind(threadId, result.binding);

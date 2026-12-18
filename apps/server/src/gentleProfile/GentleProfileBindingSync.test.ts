@@ -36,10 +36,10 @@ const bound = { state: "bound", profileName: "fast" } as const satisfies GentleP
 function setup(options: { readonly surface: boolean }) {
   return Effect.gen(function* () {
     const dispatched = yield* Queue.unbounded<unknown>();
-    const changes = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2GentleProfileChange>();
+    const changes = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterGentleProfileChange>();
     const reads = yield* Queue.unbounded<void>();
     const changesEnded = yield* Deferred.make<void>();
-    const surface: ProviderAdapter.ProviderAdapterV2GentleProfile = {
+    const surface: ProviderAdapter.ProviderAdapterGentleProfile = {
       apply: () => Effect.die("sync never applies a profile"),
       clear: Effect.die("sync never clears a profile"),
       listProfiles: Effect.die("sync never lists profiles"),
@@ -52,7 +52,7 @@ function setup(options: { readonly surface: boolean }) {
     };
     const runtime = (
       options.surface ? { gentleProfile: surface } : {}
-    ) as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+    ) as ProviderAdapter.ProviderAdapterSessionRuntime;
     const layer = GentleProfileBindingSync.layer.pipe(
       Layer.provide(
         Layer.mergeAll(

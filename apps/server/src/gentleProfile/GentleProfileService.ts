@@ -38,7 +38,7 @@ export class GentleProfileService extends Context.Service<
 >()("t3/gentleProfile/GentleProfileService") {}
 
 type Resolved =
-  | { readonly surface: ProviderAdapter.ProviderAdapterV2GentleProfile }
+  | { readonly surface: ProviderAdapter.ProviderAdapterGentleProfile }
   | { readonly unavailable: GentleProfileUnavailableReason };
 
 const make = Effect.gen(function* () {

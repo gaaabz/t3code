@@ -6,7 +6,7 @@ import { TagIcon } from "lucide-react";
 import { useState } from "react";
 import { create } from "zustand";
 
-import { useThreadShell, useThreadShells } from "../state/entities";
+import { useQuietThreadShells, useThreadShell } from "../state/entities";
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { collectThreadTags, parseThreadTag } from "./threadTags.logic";
@@ -42,7 +42,7 @@ function ThreadTagsDialog({ threadRef }: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const m = useMessages();
   const thread = useThreadShell(threadRef);
-  const shells = useThreadShells();
+  const shells = useQuietThreadShells();
   const setTag = useOrchestrationCommand(threadEnvironment.setTag, { reportFailure: false });
   const [draft, setDraft] = useState("");
   const current = thread?.tags ?? [];

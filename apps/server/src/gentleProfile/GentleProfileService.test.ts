@@ -24,7 +24,7 @@ const providerSessionId = ProviderSessionId.make("provider-session-profile");
 
 const surfaceCalls = { apply: [] as Array<GentleProfileApplyInput>, clear: 0 };
 
-const surface: ProviderAdapter.ProviderAdapterV2GentleProfile = {
+const surface: ProviderAdapter.ProviderAdapterGentleProfile = {
   apply: (input) =>
     Effect.sync(() => {
       surfaceCalls.apply.push(input);
@@ -71,7 +71,7 @@ function makeLayer(input: {
 }) {
   const runtime = (
     input.session === "surface" ? { gentleProfile: surface } : {}
-  ) as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+  ) as ProviderAdapter.ProviderAdapterSessionRuntime;
   return GentleProfileService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
