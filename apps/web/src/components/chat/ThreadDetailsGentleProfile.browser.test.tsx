@@ -1,11 +1,8 @@
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  ThreadId,
-  type GentleProfileBinding,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { GentleProfileBinding } from "@t3tools/contracts/gentleProfile";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 

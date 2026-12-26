@@ -4,15 +4,14 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   GentleProfileApplyMode,
   GentleProfileBinding,
   GentleProfileErrorCode,
   GentleProfileNote,
   GentleProfileUnavailableReason,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/gentleProfile";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { LayersIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";

@@ -1,4 +1,5 @@
-import type { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { getMessages, msg } from "gt-react";
 

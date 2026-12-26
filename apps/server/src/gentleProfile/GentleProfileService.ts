@@ -7,8 +7,8 @@ import {
   type GentleProfileThreadInput,
   type GentleProfileThreadListResult,
   type GentleProfileUnavailableReason,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/gentleProfile";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

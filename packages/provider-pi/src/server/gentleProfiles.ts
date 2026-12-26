@@ -7,7 +7,7 @@ import type {
   GentleProfileFailure,
   GentleProfileListResult,
   GentleProfileNote,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/gentleProfile";
 import * as Predicate from "effect/Predicate";
 
 import { piRecordField, piRecordString } from "./rpc.ts";

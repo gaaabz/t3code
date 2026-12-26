@@ -1,4 +1,4 @@
-import type { OrchestrationV2PlanStep } from "@t3tools/contracts";
+import type { OrchestrationV2PlanStep } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 
 const ODD_DOCUMENT_PATTERN = /(?:^|[\\/\s"'`(=])odd[\\/]tasks[\\/]([\w.-]+)\.md\b/;

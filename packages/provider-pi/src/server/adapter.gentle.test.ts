@@ -1,12 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   OrchestrationV2UserInputQuestion,
-  ProviderSessionId,
-  ProviderThreadId,
-  ThreadId,
-  type ModelSelection,
   type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderSessionId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";

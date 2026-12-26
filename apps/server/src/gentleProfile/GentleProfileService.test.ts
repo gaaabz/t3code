@@ -1,11 +1,9 @@
 import {
   GentleProfileRequestError,
-  ProviderSessionId,
-  ProviderThreadId,
-  ThreadId,
   type GentleProfileApplyInput,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/gentleProfile";
+import { ProviderSessionId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";

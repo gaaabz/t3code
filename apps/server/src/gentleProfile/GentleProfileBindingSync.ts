@@ -1,11 +1,9 @@
-import {
-  CommandId,
-  type GentleProfileBinding,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderSession,
-  type ProviderSessionId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { GentleProfileBinding } from "@t3tools/contracts/gentleProfile";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderSession,
+} from "@t3tools/contracts/orchestrationV2";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
