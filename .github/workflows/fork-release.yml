@@ -1,9 +1,11 @@
 name: Fork release
 
-# Merges pingdotgg/t3code main into this fork's main, then builds an unsigned
-# Windows installer whose updater follows this fork's releases.
+# Merges the latest stable pingdotgg/t3code release into this fork's main, then builds an
+# unsigned Windows installer whose updater follows this fork's releases.
 
 on:
+  schedule:
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -30,16 +32,25 @@ jobs:
           # GITHUB_TOKEN cannot push commits that touch .github/workflows, and upstream often does.
           token: ${{ secrets.FORK_SYNC_TOKEN || github.token }}
 
-      - name: Merge upstream main
+      - name: Merge latest stable upstream release
         id: sync
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add upstream https://github.com/pingdotgg/t3code.git
-          git fetch --no-tags upstream main
-          git merge --no-edit upstream/main
-          git push origin HEAD:main
+          stable=$(gh api repos/pingdotgg/t3code/releases/latest --jq .tag_name)
+          git fetch --no-tags upstream "refs/tags/$stable"
+          upstream_sha=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            shipped=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName')
+            if git merge-base --is-ancestor "$upstream_sha" "refs/tags/$shipped"; then
+              echo "$shipped already includes $stable"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          git merge --no-edit -m "Merge upstream $stable" "$upstream_sha"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           # Forks inherit upstream tags, so only a tag with a release here means HEAD already shipped.
           for tag in $(git tag --points-at HEAD --list 'v*-nightly.*'); do
@@ -47,17 +58,6 @@ jobs:
               echo "skip=true" >> "$GITHUB_OUTPUT"
             fi
           done
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-      # Upstream workflows arrive enabled on every merge; only this one should run in the fork.
-      # The upstream remote added above would otherwise become gh's default repository.
-      - name: Disable upstream workflows
-        run: |
-          gh workflow list --repo "$GITHUB_REPOSITORY" --all --json name,state --jq '.[] | select(.state == "active") | .name' |
-            while read -r name; do
-              [[ "$name" == "$GITHUB_WORKFLOW" ]] || gh workflow disable --repo "$GITHUB_REPOSITORY" "$name"
-            done
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -71,6 +71,10 @@ jobs:
 
       - uses: ./.github/actions/setup-ci-deps
         if: steps.sync.outputs.skip != 'true'
+
+      - name: Check types and lint
+        if: steps.sync.outputs.skip != 'true'
+        run: vp run check
 
       - uses: Swatinem/rust-cache@v2
         if: steps.sync.outputs.skip != 'true'
@@ -88,6 +92,22 @@ jobs:
         run: |
           vp run dist:desktop:artifact --platform win --target nsis --arch x64 \
             --build-version "${{ steps.version.outputs.version }}" --verbose
+
+      - name: Push merge
+        if: steps.sync.outputs.skip != 'true'
+        run: git push origin "${{ steps.sync.outputs.sha }}:refs/heads/main"
+
+      # Upstream workflows arrive enabled on every merge; only this one should run in the fork.
+      # The upstream remote added above would otherwise become gh's default repository.
+      - name: Disable upstream workflows
+        if: steps.sync.outputs.skip != 'true'
+        run: |
+          gh workflow list --repo "$GITHUB_REPOSITORY" --all --json name,state --jq '.[] | select(.state == "active") | .name' |
+            while read -r name; do
+              [[ "$name" == "$GITHUB_WORKFLOW" ]] || gh workflow disable --repo "$GITHUB_REPOSITORY" "$name"
+            done
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Publish release
         if: steps.sync.outputs.skip != 'true'
